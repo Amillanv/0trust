@@ -108,9 +108,9 @@ fn sha256_of(file: &Path) -> String {
     String::from_utf8(output.stdout).unwrap()[..64].to_string()
 }
 
-/// Makes the file `seal` of one seal by hand, with the real `ssh-keygen`. The test writes the
-/// text that the owner signs. Thus it is a second opinion on that text and on the signature.
-fn sign_by_hand(anchor: &Path, number: u64, key: &Path, namespace: &str) {
+/// Writes the text that the owner signs for one seal into a file next to the anchor, and
+/// gives that file. The test makes the text again: it does not get it from the program.
+fn text_by_hand(anchor: &Path, number: u64) -> PathBuf {
     let seals = anchor.join("seals");
     let folder = seals.join(number.to_string());
     let before = match number {
@@ -124,6 +124,14 @@ fn sign_by_hand(anchor: &Path, number: u64, key: &Path, namespace: &str) {
     );
     let file = anchor.with_file_name("text");
     fs::write(&file, text).unwrap();
+    file
+}
+
+/// Makes the file `seal` of one seal by hand, with the real `ssh-keygen`. Thus it is a second
+/// opinion on the text and on the signature.
+fn sign_by_hand(anchor: &Path, number: u64, key: &Path, namespace: &str) {
+    let folder = anchor.join(format!("seals/{number}"));
+    let file = text_by_hand(anchor, number);
     let _ = fs::remove_file(file.with_extension("sig"));
     let signed = Command::new("ssh-keygen")
         .args(["-Y", "sign", "-n", namespace, "-f"])
@@ -135,16 +143,15 @@ fn sign_by_hand(anchor: &Path, number: u64, key: &Path, namespace: &str) {
     fs::rename(file.with_extension("sig"), folder.join("seal")).unwrap();
 }
 
-/// Runs `seal` with the anchor as a flag. `seal` does not sign yet. Thus the test signs the
-/// new seal by hand, with the key of the owner.
+/// Runs `seal` with the anchor as a flag, and with the key of the owner.
 fn seal(project: &Path, anchor: &Path) -> (i32, String) {
-    let result = run(project, &["seal", "--anchor", anchor.to_str().unwrap()]);
-    let count = fs::read_dir(anchor.join("seals")).map_or(0, |entries| entries.count());
-    let newest = anchor.join(format!("seals/{count}"));
-    if newest.join("manifest").exists() && !newest.join("seal").exists() {
-        sign_by_hand(anchor, count as u64, &owner_key(anchor), NAMESPACE);
-    }
-    result
+    seal_with_key(project, anchor, &project.with_file_name("owner"))
+}
+
+/// Runs `seal` with the anchor and this key file as flags.
+fn seal_with_key(project: &Path, anchor: &Path, key: &Path) -> (i32, String) {
+    let (anchor, key) = (anchor.to_str().unwrap(), key.to_str().unwrap());
+    run(project, &["seal", "--anchor", anchor, "--key", key])
 }
 
 /// Runs `verify` with the anchor as a flag.
@@ -230,9 +237,17 @@ fn a_seal_with_no_signature_is_an_error_and_never_a_pass() {
         output.starts_with("ERROR ") && output.contains("no seal"),
         "{output}"
     );
-    // This `seal` is the program only. The test does not sign.
-    run(&project, &["seal", "--anchor", anchor.to_str().unwrap()]);
-    assert!(anchor.join("seals/1/manifest").is_file() && !anchor.join("seals/1/seal").exists());
+    // `seal` with no key adds nothing.
+    let (status, output) = run(&project, &["seal", "--anchor", anchor.to_str().unwrap()]);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("--key"),
+        "{output}"
+    );
+    assert!(!anchor.join("seals").exists() && !anchor.join("new").exists());
+    // A seal that lost its signature.
+    seal(&project, &anchor);
+    fs::remove_file(anchor.join("seals/1/seal")).unwrap();
     let (status, output) = verify(&project, &anchor);
     assert_eq!(status, 2);
     assert!(
@@ -328,7 +343,8 @@ fn a_fail_and_an_error_together_give_error() {
 fn seal_policy(name: &str, text: &str) -> (i32, String) {
     let project = folder(name);
     fs::write(project.join("zerotrust.yaml"), text).unwrap();
-    run(&project, &["seal"])
+    // The key file is not there. `seal` reads the policy and finds the anchor before it signs.
+    run(&project, &["seal", "--key", "absent"])
 }
 
 #[test]
@@ -354,7 +370,7 @@ fn init_writes_a_policy_that_protects_nothing() {
     let text = fs::read_to_string(project.join("zerotrust.yaml")).unwrap();
     assert!(text.contains("\nversion: 1\nprotected:\n"), "{text}");
     // The new policy names no path. Thus `seal` must stop and must say why.
-    let (status, output) = run(&project, &["seal"]);
+    let (status, output) = run(&project, &["seal", "--key", "absent"]);
     assert_eq!(status, 2);
     assert!(output.contains("protects nothing"), "{output}");
 }
@@ -400,7 +416,7 @@ fn seal_stops_when_the_anchor_is_not_a_folder_outside_the_project() {
     );
     assert!(!project.join("../seals").exists() && !project.join("../new").exists());
     // A variable with no value is not the project folder.
-    let (status, output) = run(&project, &["seal", "--anchor", ""]);
+    let (status, output) = run(&project, &["seal", "--key", "absent", "--anchor", ""]);
     assert_eq!(status, 2);
     assert!(output.contains("is not a folder"), "{output}");
     let inside = project.join("anchor");
@@ -412,17 +428,24 @@ fn seal_stops_when_the_anchor_is_not_a_folder_outside_the_project() {
 }
 
 #[test]
-fn seal_writes_the_policy_and_the_manifest_into_the_anchor() {
+fn seal_writes_the_policy_the_manifest_and_the_seal_into_the_anchor() {
     let (project, anchor) = iris_project("seal_writes");
+    let fingerprint = real_fingerprint(&owner_key(&anchor).with_extension("pub"));
     let (status, output) = seal(&project, &anchor);
-    // Item 2 has no signature. Thus `seal` cannot finish its work, and it must say so.
-    assert_eq!(status, 2);
-    assert!(
-        output.contains("seal 1") && output.contains("ERROR "),
-        "{output}"
-    );
-    assert!(output.contains("signature"), "{output}");
+    let line = format!("seal 1 is in the anchor. Protected files: 1. Key: {fingerprint}\n");
+    assert_eq!(output, line);
+    assert_eq!(status, 0);
+    // The anchor has the key and the seal, and no work folder. The seal has three files.
+    let names = |folder: &Path| {
+        let entries = fs::read_dir(folder).unwrap();
+        let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(&anchor), ["key.pub", "seals"]);
+    assert_eq!(names(&anchor.join("seals")), ["1"]);
     let sealed = anchor.join("seals/1");
+    assert_eq!(names(&sealed), ["manifest", "policy", "seal"]);
     assert_eq!(
         fs::read_to_string(sealed.join("policy")).unwrap(),
         IRIS_POLICY
@@ -461,9 +484,12 @@ fn the_variable_gives_the_anchor_and_the_flag_wins() {
     let (project, anchor) = iris_project("anchor_variable");
     let second = anchor.with_file_name("second_anchor");
     fs::create_dir(&second).unwrap();
-    run_with_variable(&project, &["seal"], Some(&anchor));
+    fs::copy(anchor.join("key.pub"), second.join("key.pub")).unwrap();
+    let key = owner_key(&anchor);
+    let key = key.to_str().unwrap();
+    run_with_variable(&project, &["seal", "--key", key], Some(&anchor));
     assert!(anchor.join("seals/1/manifest").exists());
-    let flag = ["seal", "--anchor", second.to_str().unwrap()];
+    let flag = ["seal", "--key", key, "--anchor", second.to_str().unwrap()];
     run_with_variable(&project, &flag, Some(&anchor));
     assert!(second.join("seals/1/manifest").exists());
     assert!(!anchor.join("seals/2").exists());
@@ -737,7 +763,7 @@ fn a_policy_that_is_not_in_the_subset_gives_error() {
 fn a_policy_that_is_not_utf8_text_gives_error() {
     let project = folder("policy_not_utf8");
     fs::write(project.join("zerotrust.yaml"), [0xff, 0xfe, b'\n']).unwrap();
-    let (status, output) = run(&project, &["seal"]);
+    let (status, output) = run(&project, &["seal", "--key", "absent"]);
     assert_eq!(status, 2);
     assert!(
         output.starts_with("ERROR ") && output.contains("UTF-8"),
@@ -929,8 +955,13 @@ fn an_anchor_path_through_a_symbolic_link_gives_error() {
         "../link_outside",
         "../link_through",
     ] {
-        for command in ["verify", "seal"] {
-            let (status, output) = run(&project, &[command, "--anchor", path]);
+        let key = owner_key(&anchor);
+        let seal = ["seal", "--key", key.to_str().unwrap(), "--anchor", path];
+        for (command, args) in [
+            ("verify", &["verify", "--anchor", path][..]),
+            ("seal", &seal),
+        ] {
+            let (status, output) = run(&project, args);
             assert_eq!(status, 2, "{command} {path}: {output}");
             assert!(
                 output.starts_with("ERROR ") && output.contains("goes through the symbolic link"),
@@ -1351,4 +1382,152 @@ fn an_anchor_with_no_key_or_with_a_key_file_in_a_different_form_gives_error() {
     let fields: Vec<&str> = second.split(' ').collect();
     fs::write(&file, format!("{} {}\n", fields[0], fields[1])).unwrap();
     assert_eq!(verify(&project, &anchor), bad_seal(1));
+}
+
+/// The real `ssh-keygen` accepts a seal that zerotrust wrote, for the text that the test made
+/// again. And a seal that the test signs by hand has the same bytes as the seal of zerotrust:
+/// a signature with an Ed25519 key is always the same for the same text.
+#[test]
+fn the_seal_of_zerotrust_is_a_signature_that_the_real_ssh_keygen_accepts() {
+    let (project, anchor) = sealed_iris_project("seal_second_opinion");
+    seal(&project, &anchor);
+    for number in [1, 2] {
+        let seal = anchor.join(format!("seals/{number}/seal"));
+        let allowed = anchor.with_file_name("allowed");
+        let key = fs::read_to_string(anchor.join("key.pub")).unwrap();
+        fs::write(&allowed, format!("owner {key}")).unwrap();
+        let mut command = Command::new("ssh-keygen");
+        command.args(["-Y", "verify", "-I", "owner", "-n", NAMESPACE, "-f"]);
+        command.arg(&allowed).arg("-s").arg(&seal);
+        command.stdin(fs::File::open(text_by_hand(&anchor, number)).unwrap());
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "seal {number}: {output:?}");
+        let by_zerotrust = fs::read(&seal).unwrap();
+        sign_by_hand(&anchor, number, &owner_key(&anchor), NAMESPACE);
+        assert_eq!(fs::read(&seal).unwrap(), by_zerotrust, "seal {number}");
+    }
+    assert!(
+        verify(&project, &anchor)
+            .1
+            .starts_with("PASS seal 2 SHA256:")
+    );
+}
+
+/// `seal` checks its new seal with the key of the anchor before it adds the folder. A seal
+/// that is not good adds nothing, and the work folder goes away.
+#[test]
+fn seal_adds_nothing_when_the_new_signature_is_not_good() {
+    let (project, anchor) = iris_project("seal_not_good");
+    let nothing = |case: &str, (status, output): (i32, String), cause: &str| {
+        assert_eq!(status, 2, "{case}: {output}");
+        assert!(
+            output.starts_with("ERROR ") && output.contains(cause),
+            "{case}: {output}"
+        );
+        assert_eq!(output.lines().count(), 1, "{case}: {output}");
+        assert!(
+            !anchor.join("seals").exists() && !anchor.join("new").exists(),
+            "{case}"
+        );
+    };
+    // A key that is not the key of the anchor.
+    let second = make_key(&anchor.with_file_name("."), "second", "ed25519");
+    let result = seal_with_key(&project, &anchor, &second);
+    nothing("a second key", result, "not good for the key of the anchor");
+    // A key file that is not there: `ssh-keygen` does not sign.
+    let result = seal_with_key(&project, &anchor, &anchor.with_file_name("absent"));
+    nothing("no key file", result, "did not sign");
+    // No `ssh-keygen`: the PATH is a folder with no program.
+    let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
+    command.args(["seal", "--anchor", anchor.to_str().unwrap(), "--key"]);
+    command.arg(owner_key(&anchor)).current_dir(&project);
+    command.env("PATH", &anchor);
+    nothing("no ssh-keygen", finish(command), "cannot run `ssh-keygen`");
+    // An anchor with no key.
+    let key = fs::read(anchor.join("key.pub")).unwrap();
+    fs::remove_file(anchor.join("key.pub")).unwrap();
+    nothing("no key.pub", seal(&project, &anchor), "has no key");
+    fs::write(anchor.join("key.pub"), key).unwrap();
+    assert_eq!(seal(&project, &anchor).0, 0);
+}
+
+/// `seal` runs the `ssh-keygen` that the PATH gives. A false one cannot make a seal, and its
+/// output is not the output of zerotrust.
+#[cfg(unix)]
+#[test]
+fn a_false_ssh_keygen_cannot_make_a_seal_or_a_verdict_line() {
+    use std::os::unix::fs::PermissionsExt;
+    let (project, anchor) = iris_project("seal_false_program");
+    let tools = anchor.with_file_name("tools");
+    fs::create_dir(&tools).unwrap();
+    // It prints a line that looks like a verdict, and it writes a file that is not a signature.
+    let script = "#!/bin/sh\necho 'PASS seal 1 SHA256:false'\nfor last; do :; done\n\
+        echo 'not a signature' > \"$last.sig\"\n";
+    fs::write(tools.join("ssh-keygen"), script).unwrap();
+    fs::set_permissions(tools.join("ssh-keygen"), fs::Permissions::from_mode(0o755)).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
+    command.args(["seal", "--anchor", anchor.to_str().unwrap(), "--key"]);
+    command.arg(owner_key(&anchor)).current_dir(&project);
+    command.env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
+    let (status, output) = finish(command);
+    assert_eq!(status, 2, "{output}");
+    assert!(
+        output.starts_with("ERROR ") && output.contains("not good for the key of the anchor"),
+        "{output}"
+    );
+    assert!(!output.contains("PASS"), "{output}");
+    assert!(!anchor.join("seals").exists() && !anchor.join("new").exists());
+}
+
+/// The key of the owner has a passphrase (SPEC.md, decision 3). `ssh-keygen` asks for it, and
+/// zerotrust does not get it. In this test a program gives the passphrase to `ssh-keygen`.
+#[cfg(unix)]
+#[test]
+fn seal_signs_with_a_key_that_has_a_passphrase() {
+    use std::os::unix::fs::PermissionsExt;
+    let (project, anchor) = iris_project("seal_passphrase");
+    let root = anchor.with_file_name(".");
+    let key = root.join("locked");
+    let made = Command::new("ssh-keygen")
+        .args([
+            "-q",
+            "-t",
+            "ed25519",
+            "-N",
+            "a passphrase of the test",
+            "-f",
+        ])
+        .arg(&key)
+        .stdin(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(made.success());
+    fs::remove_file(anchor.join("key.pub")).unwrap();
+    assert_eq!(init_key(&project, &anchor, &key.with_extension("pub")).0, 0);
+    let seal_with = |passphrase: &str| {
+        let ask = root.join("ask");
+        fs::write(&ask, format!("#!/bin/sh\necho '{passphrase}'\n")).unwrap();
+        fs::set_permissions(&ask, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
+        command.args(["seal", "--anchor", anchor.to_str().unwrap(), "--key"]);
+        command.arg(&key).current_dir(&project);
+        command
+            .env("SSH_ASKPASS", &ask)
+            .env("SSH_ASKPASS_REQUIRE", "force");
+        finish(command)
+    };
+    let (status, output) = seal_with("not the passphrase");
+    assert_eq!(status, 2, "{output}");
+    assert!(
+        output.starts_with("ERROR ") && output.contains("did not sign"),
+        "{output}"
+    );
+    assert!(!anchor.join("seals").exists() && !anchor.join("new").exists());
+    let (status, output) = seal_with("a passphrase of the test");
+    assert_eq!(status, 0, "{output}");
+    assert!(
+        verify(&project, &anchor)
+            .1
+            .starts_with("PASS seal 1 SHA256:")
+    );
 }

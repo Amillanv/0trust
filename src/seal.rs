@@ -4,10 +4,12 @@
 
 use ed25519_compact::{PublicKey, Signature};
 use sha2::{Digest, Sha256, Sha512};
+use std::path::Path;
+use std::process::{Command, Stdio};
 
 /// The namespace of the signature. A signature that the owner made for a different purpose
 /// has a different namespace, and it is not a seal.
-const NAMESPACE: &[u8] = b"zerotrust-seal";
+const NAMESPACE: &str = "zerotrust-seal";
 
 /// The two marks of a seal file, as `ssh-keygen` writes them.
 const BEGIN: &str = "-----BEGIN SSH SIGNATURE-----\n";
@@ -97,6 +99,24 @@ pub fn text(number: u64, policy: &str, manifest: &str, before: Option<&str>) -> 
     )
 }
 
+/// Makes the signature of a text file with `ssh-keygen`, and gives the text of the signature.
+/// `ssh-keygen` reads the key file and asks for the passphrase. zerotrust does not read it.
+pub fn sign(file: &Path, key_file: &str) -> Result<String, String> {
+    let options = ["-q", "-Y", "sign", "-O", "hashalg=sha512", "-n", NAMESPACE];
+    // The output of `ssh-keygen` is not the output of zerotrust. Its messages go to the
+    // standard error.
+    let mut command = Command::new("ssh-keygen");
+    command.args(options).args(["-f", key_file]).arg(file);
+    let status = command.stdout(Stdio::null()).status();
+    let status = status.map_err(|e| format!("cannot run `ssh-keygen`: {e}. Install OpenSSH."))?;
+    if !status.success() {
+        let fix = "Read its message, and give the key of the owner with `--key`.";
+        return Err(format!("`ssh-keygen` did not sign. {fix}"));
+    }
+    let signature = file.with_extension("sig");
+    std::fs::read_to_string(&signature).map_err(|e| format!("cannot read the new signature: {e}."))
+}
+
 /// Adds bytes as one string of SSH: the length in 4 bytes, and then the bytes.
 fn put(to: &mut Vec<u8>, bytes: &[u8]) {
     to.extend((bytes.len() as u32).to_be_bytes());
@@ -110,13 +130,13 @@ pub fn is_good(seal: &str, key: &[u8], text: &str) -> bool {
     // makes these bytes from the key of the anchor and compares. It reads no field of the seal.
     let mut start = b"SSHSIG\0\0\0\x01".to_vec();
     put(&mut start, key);
-    put(&mut start, NAMESPACE);
+    put(&mut start, NAMESPACE.as_bytes());
     put(&mut start, b"");
     put(&mut start, b"sha512");
     start.extend(b"\0\0\0\x53\0\0\0\x0bssh-ed25519\0\0\0\x40");
     // `ssh-keygen` does not sign the text. It signs these bytes, with the hash of the text.
     let mut signed = b"SSHSIG".to_vec();
-    put(&mut signed, NAMESPACE);
+    put(&mut signed, NAMESPACE.as_bytes());
     put(&mut signed, b"");
     put(&mut signed, b"sha512");
     put(&mut signed, &Sha512::digest(text));

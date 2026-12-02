@@ -67,7 +67,8 @@ fn command() -> Result<ExitCode, String> {
         }
         ("init", Some((None, None))) => init(),
         ("init", Some((anchor, Some(key)))) => init_key(anchor, key),
-        ("seal", Some((anchor, None))) => seal(anchor),
+        ("seal", Some((anchor, Some(key)))) => seal(anchor, key),
+        ("seal", Some((_, None))) => Err("`seal` needs `--key <key file>`: the owner signs each seal.".into()),
         ("verify", Some((anchor, None))) => verify(anchor),
         _ => Err("Use: zerotrust <init | seal | verify | --version> [--anchor <folder>] [--key <file>]. See SPEC.md.".into()),
     }
@@ -141,37 +142,67 @@ fn policy_bytes() -> Result<Option<Vec<u8>>, String> {
     Ok(Some(bytes))
 }
 
-/// Reads the policy of the project. Gives its bytes and its protected paths.
-fn read_policy() -> Result<(Vec<u8>, Vec<String>), String> {
+/// Reads the policy of the project. Gives its text and its protected paths.
+fn read_policy() -> Result<(String, Vec<String>), String> {
     let name = policy::FILE;
     let bytes = policy_bytes()?
         .ok_or_else(|| format!("{name} is absent. Run `zerotrust init` in the project."))?;
-    let text = std::str::from_utf8(&bytes)
+    let text = String::from_utf8(bytes)
         .map_err(|_| format!("{name} is not UTF-8 text. Write it again as plain text."))?;
-    let paths = policy::parse(text)?;
-    Ok((bytes, paths))
+    let paths = policy::parse(&text)?;
+    Ok((text, paths))
 }
 
-/// Adds the next seal to the anchor: a copy of the policy, and the manifest of the data.
-fn seal(flag: Option<&str>) -> Result<ExitCode, String> {
+/// Adds the next seal to the anchor: a copy of the policy, the manifest of the data, and the
+/// signature of the owner.
+fn seal(flag: Option<&str>, key_file: &str) -> Result<ExitCode, String> {
     let (policy, paths) = read_policy()?;
     let anchor = anchor::find(flag)?;
-    let manifest = manifest::build(&paths, true)?;
-    let files = [
-        ("policy", policy.as_slice()),
-        ("manifest", manifest.as_bytes()),
-    ];
-    let number = anchor::add(&anchor, &files)?;
-    let count = manifest
-        .lines()
-        .filter(|line| line.starts_with("file "))
-        .count();
-    println!(
-        "seal {number} is in the anchor: the policy and the manifest. Protected files: {count}."
-    );
-    Err(format!(
-        "seal {number} has no signature. The signature is not built yet."
-    ))
+    let key = anchor_key(&anchor)?;
+    // The work folder comes first: it is the lock. Thus the number, the files, and the
+    // signature are from one `seal`. An error deletes the folder, and the anchor has no change.
+    let new = anchor::begin(&anchor)?;
+    let result = sign(&anchor, &new, &policy, &paths, &key, key_file);
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&new);
+    }
+    result
+}
+
+/// Makes the three files of the next seal in the work folder. It gives the folder its number
+/// only after the check of `seal`: the new seal is good for the key of the anchor.
+fn sign(
+    anchor: &Path,
+    new: &Path,
+    policy: &str,
+    paths: &[String],
+    key: &[u8],
+    key_file: &str,
+) -> Result<ExitCode, String> {
+    let number = anchor::newest(anchor)? + 1;
+    let manifest = manifest::build(paths, true)?;
+    let before = match number {
+        1 => None,
+        _ => Some(anchor::read(anchor, number - 1, "seal")?),
+    };
+    let text = seal::text(number, policy, &manifest, before.as_deref());
+    let fail = |e: std::io::Error| format!("cannot write seal {number} into the anchor: {e}.");
+    for (name, content) in [("policy", policy), ("manifest", &manifest), ("text", &text)] {
+        fs::write(new.join(name), content).map_err(fail)?;
+    }
+    let signature = seal::sign(&new.join("text"), key_file)?;
+    let fingerprint = seal::fingerprint(key);
+    if !seal::is_good(&signature, key, &text) {
+        return Err(format!(
+            "the new signature is not good for the key of the anchor. Sign with the key that has the fingerprint {fingerprint}."
+        ));
+    }
+    fs::remove_file(new.join("text")).map_err(fail)?;
+    fs::rename(new.join("text.sig"), new.join("seal")).map_err(fail)?;
+    anchor::finish(anchor, new, number).map_err(fail)?;
+    let count = manifest.matches("\nfile ").count();
+    println!("seal {number} is in the anchor. Protected files: {count}. Key: {fingerprint}");
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Reads the public key of the owner from the anchor. Gives the blob of the key.

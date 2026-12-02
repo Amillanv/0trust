@@ -100,8 +100,8 @@ pub fn newest(anchor: &Path) -> Result<u64, String> {
     Ok(numbers.len() as u64)
 }
 
-/// Adds the next seal: a folder with these files. It never changes a seal that is there.
-pub fn add(anchor: &Path, files: &[(&str, &[u8])]) -> Result<u64, String> {
+/// Makes the work folder `new` for one `seal`, and gives its path.
+pub fn begin(anchor: &Path) -> Result<PathBuf, String> {
     let new = anchor.join("new");
     // `create_dir` fails if the folder is there. Thus only one `seal` writes at a time. The
     // folder is not in `seals`. Thus a `seal` that did not end does not stop `verify`.
@@ -111,32 +111,15 @@ pub fn add(anchor: &Path, files: &[(&str, &[u8])]) -> Result<u64, String> {
             new.display()
         )
     })?;
-    let result = write(anchor, &new, files);
-    if result.is_err() {
-        let _ = fs::remove_dir_all(&new);
-    }
-    result
+    Ok(new)
 }
 
-/// Writes the files into `new`. Then the folder gets the next number in one step. Thus a
-/// folder with a number is always complete.
-fn write(anchor: &Path, new: &Path, files: &[(&str, &[u8])]) -> Result<u64, String> {
-    let number = newest(anchor)? + 1;
+/// Gives the work folder its number in one step. Thus a folder with a number is always
+/// complete. It never changes a seal that is there.
+pub fn finish(anchor: &Path, new: &Path, number: u64) -> std::io::Result<()> {
     let seals = anchor.join("seals");
-    let steps = || -> std::io::Result<()> {
-        for (name, bytes) in files {
-            fs::write(new.join(name), bytes)?;
-        }
-        fs::create_dir_all(&seals)?;
-        fs::rename(new, seals.join(number.to_string()))
-    };
-    steps().map_err(|e| {
-        format!(
-            "cannot write seal {number} into `{}`: {e}.",
-            seals.display()
-        )
-    })?;
-    Ok(number)
+    fs::create_dir_all(&seals)?;
+    fs::rename(new, seals.join(number.to_string()))
 }
 
 /// Reads the file with the public key of the owner as text.

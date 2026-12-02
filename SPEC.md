@@ -64,7 +64,7 @@ One word has one meaning.
 | Stage | What we build | Complete when |
 |---|---|---|
 | 0 | The repository, the rules, the guardrails. | The checks run on each pull request. |
-| 1 | `init`, `seal`, `verify`. The rule `immutable`. The reader for blocks of bytes: it reads all formats. | A change of one bit in a protected file gives `FAIL`. A change of the policy or the manifest with no new seal gives `FAIL`. |
+| 1 | `init`, `seal`, `verify`. The rule `immutable`. The reader for blocks of bytes: it reads all formats. | A change of one bit in a protected file gives `FAIL`. A change of the policy or the manifest with no new seal gives `FAIL`. A seal that is not the current seal gives `FAIL`. |
 | 2 | The rule `append_only`. The reader for lines (text, CSV). | The verdict names each record that changed. |
 | 3 | `run` and `audit`. | Each result has a receipt. `audit` finds a receipt that is absent or changed. |
 | 4 | `reproduce`. | A second run of a receipt gives the same results, or zerotrust shows the difference. |

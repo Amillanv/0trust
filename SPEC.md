@@ -27,11 +27,12 @@ A change that is against a principle is wrong. No reason makes it correct.
 
 1. **Deterministic.** The same data and the same policy give the same verdict. A model, a
    network, or a clock has no effect on a verdict.
-2. **Fail closed.** Exit status 0 means that all checks ran and all checks passed. An error, a
-   file that was not read, or a check that is not built is not a pass.
+2. **Fail closed.** For `verify`, exit status 0 means that all checks ran and all checks passed.
+   For `init`, `seal`, and `--version`, exit status 0 means that the command did all of its work.
+   An error, a file that was not read, or a check that is not built is not a pass.
 3. **Trust anchor.** A verdict depends on a seal. The owner signs the seal with a key that an
-   agent cannot read. zerotrust does not trust a file that an agent can write: the data, the
-   policy, and the manifest.
+   agent cannot read. zerotrust does not trust a file that an agent can write: the data and the
+   policy of the project.
 4. **Bytes first.** The core compares records. It does not know file formats. A reader divides
    one file format into records. A new format adds a reader and does not change the core.
 5. **Honest report.** A report says what zerotrust examined, what it did not examine, and what it
@@ -39,7 +40,7 @@ A change that is against a principle is wrong. No reason makes it correct.
 6. **Small.** Few lines and few dependencies. The code of zerotrust has no `unsafe` code and no
    build script. A dependency that the owner approved can have them. `ci/guard.sh` holds the limits.
 7. **Fast.** zerotrust reads each byte one time and uses all processors. Each stage gives its
-   measured speed on a real data set.
+   measured speed, and it states the data set and the computer.
 
 ## Words
 
@@ -56,7 +57,7 @@ One word has one meaning.
 | Rule | How the records of a file can change. `immutable`: no change. `append_only`: new records at the end only. |
 | Manifest | The hashes of all records of all protected files. |
 | Seal | The signature of the owner on one manifest and one policy. |
-| Anchor | A place that an agent cannot write. It keeps the public key of the owner and the current seal. |
+| Anchor | A place that an agent cannot write. It keeps the public key of the owner and each seal, with the policy and the manifest of that seal. |
 | Verdict | `PASS` (status 0). `FAIL` (status 1): a change that the rules do not permit. `ERROR` (status 2): the check is not complete. |
 | Receipt | The signed record of one run: the command, the code, the data, the results, and the actor. |
 
@@ -65,9 +66,9 @@ One word has one meaning.
 | Stage | What we build | Complete when |
 |---|---|---|
 | 0 | The repository, the rules, the guardrails. | The checks run on each pull request. |
-| 1 | `init`, `seal`, `verify`. The rule `immutable`. The reader for blocks of bytes: it reads all formats. | A change of one bit in a protected file gives `FAIL`. A change of the policy or the manifest with no new seal gives `FAIL`. A seal that is not the current seal gives `FAIL`. |
+| 1 | `init`, `seal`, `verify`. The rule `immutable`. The reader for blocks of bytes: it reads all formats. | A change of one bit in a protected file gives `FAIL`. A change of the policy or the manifest with no new seal gives `FAIL`. A seal that is not the newest seal gives `FAIL`. |
 | 2 | The rule `append_only`. The reader for lines (text, CSV). | The verdict names each record that changed. |
-| 3 | `run` and `audit`. | Each result has a receipt. `audit` finds a receipt that is absent or changed. |
+| 3 | `run` and `audit`. | Each result has a receipt in the anchor. `audit` finds a receipt that is absent or changed. `audit` shows what changed between two seals, and which key made each seal. |
 | 4 | `reproduce`. | A second run of a receipt gives the same results, or zerotrust shows the difference. |
 | 5 and up | One reader in each stage: XLSX, NPZ, OWL, images, and others. A real data set selects the next reader. | The reader is a pure function. It has tests with real files. |
 
@@ -98,9 +99,13 @@ The owner made these decisions:
 1. The license is Apache-2.0. The file `LICENSE` has the text.
 2. The policy is a YAML file.
 3. The signing key is an Ed25519 SSH key with a passphrase.
-4. The first anchor is a place outside the project. It keeps the public key of the owner and
-   the current seal. `seal` puts the seal there. `verify` uses only that key and that seal.
-   It does not use the key that is in the seal. It does not use a key or a seal from the project.
+4. The first anchor is a folder outside the project. It keeps the public key of the owner and
+   each seal, with the policy and the manifest of that seal. `seal` adds a seal there and deletes
+   none. `seal` gives each seal the next number. The newest seal is the seal with the highest
+   number. `verify` uses only that key and the newest seal. It does not use the key that is in
+   the seal. It does not use a key, a seal, or a manifest from the project.
    `verify` does the signature check in its own code. The line with `PASS` shows the fingerprint
    of that key, in the form that `ssh-keygen -l` shows.
 5. Stage 1 adds two dependencies: `sha2` for the hashes and `ed25519-compact` for the signature check.
+6. zerotrust reads an anchor as a folder. It has no network code. A different tool can copy the
+   folder to and from a cloud store.

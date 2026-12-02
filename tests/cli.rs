@@ -1,16 +1,43 @@
 //! Tests of the command line. They run the real program.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// Runs the real program in the folder of the tests, with no anchor. Gives the exit status.
 fn status(args: &[&str]) -> i32 {
-    let output = Command::new(env!("CARGO_BIN_EXE_zerotrust"))
-        .args(args)
-        .output()
-        .unwrap();
-    output.status.code().unwrap()
+    let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
+    command.args(args).env_remove("ZEROTRUST_ANCHOR");
+    finish(command).0
+}
+
+/// Runs a command to its end. Gives the exit status and the standard output. Each test runs
+/// the program through this function.
+/// A program that does not end fails the test. It does not stop the tests.
+fn finish(mut command: Command) -> (i32, String) {
+    command.stdin(Stdio::null()).stdout(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    // A thread reads the output while the program runs: a full pipe stops a program.
+    let mut pipe = child.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        pipe.read_to_string(&mut text).unwrap();
+        text
+    });
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            child.kill().unwrap();
+            panic!("the program did not end: {command:?}");
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    (status.code().unwrap(), reader.join().unwrap())
 }
 
 /// Makes an empty folder for one test. Each test gives a different name.
@@ -27,27 +54,14 @@ fn run(dir: &Path, args: &[&str]) -> (i32, String) {
 }
 
 /// As `run`, and the variable ZEROTRUST_ANCHOR has this value, or is not set.
-/// A program that does not end fails the test. It does not stop the tests.
 fn run_with_variable(dir: &Path, args: &[&str], anchor: Option<&Path>) -> (i32, String) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
     command.args(args).current_dir(dir);
-    command.stdin(Stdio::null()).stdout(Stdio::piped());
     match anchor {
         Some(path) => command.env("ZEROTRUST_ANCHOR", path),
         None => command.env_remove("ZEROTRUST_ANCHOR"),
     };
-    let mut child = command.spawn().unwrap();
-    let start = Instant::now();
-    while child.try_wait().unwrap().is_none() {
-        if start.elapsed() > Duration::from_secs(10) {
-            child.kill().unwrap();
-            panic!("the program did not end: {args:?}");
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    let output = child.wait_with_output().unwrap();
-    let text = String::from_utf8(output.stdout).unwrap();
-    (output.status.code().unwrap(), text)
+    finish(command)
 }
 
 const IRIS_HASH: &str = "6f608b71a7317216319b4d27b4d9bc84e6abd734eda7872b71a458569e2656c0";
@@ -857,15 +871,49 @@ fn a_seal_that_did_not_end_stops_the_next_seal_but_not_verify() {
 #[test]
 fn an_argument_that_is_not_utf8_text_gives_error() {
     use std::os::unix::ffi::OsStrExt;
-    let output = Command::new(env!("CARGO_BIN_EXE_zerotrust"))
-        .args(["verify", "--anchor"])
-        .arg(std::ffi::OsStr::from_bytes(&[0xff]))
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    let text = String::from_utf8(output.stdout).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
+    command.args(["verify", "--anchor"]);
+    command.arg(std::ffi::OsStr::from_bytes(&[0xff]));
+    let (status, output) = finish(command);
+    assert_eq!(status, 2);
     assert!(
-        text.starts_with("ERROR ") && text.contains("not UTF-8"),
-        "{text}"
+        output.starts_with("ERROR ") && output.contains("not UTF-8"),
+        "{output}"
     );
+}
+
+/// `init` reads the policy back before it gives status 0. When it cannot read the file back,
+/// it gives ERROR.
+#[cfg(unix)]
+#[test]
+fn init_gives_error_when_it_cannot_read_the_policy_back() {
+    let project = folder("init_no_read_back");
+    // With this mask, the new file has no permission. `init` can write the file that it has
+    // open, but it cannot open the file again. The user `root` can: do not run this test as `root`.
+    let mut command = Command::new("sh");
+    command.args(["-c", "umask 777 && exec \"$0\" init"]);
+    command.arg(env!("CARGO_BIN_EXE_zerotrust"));
+    command.current_dir(&project);
+    let (status, output) = finish(command);
+    assert_eq!(status, 2, "{output}");
+    assert!(
+        output.starts_with("ERROR ") && output.contains("is not what `init` wrote"),
+        "{output}"
+    );
+}
+
+/// Each difference gives one line, also when the lines are more than a pipe can hold.
+#[test]
+fn verify_gives_one_line_for_each_of_many_differences() {
+    let (project, anchor) = sealed_iris_project("verify_many_lines");
+    for number in 0..3000 {
+        fs::write(project.join(format!("data/new_{number:04}.csv")), "").unwrap();
+    }
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 1);
+    let lines: Vec<&str> = output.lines().collect();
+    assert_eq!(lines.len(), 3000);
+    assert_eq!(lines[0], "FAIL data/new_0000.csv: new file");
+    assert_eq!(lines[2999], "FAIL data/new_2999.csv: new file");
+    assert!(lines.is_sorted());
 }

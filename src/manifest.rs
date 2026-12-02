@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
+use std::path::Path;
 
 /// The number of bytes in one block. The manifest states it. Thus a program with a different
 /// block size cannot read an old manifest in a wrong way.
@@ -37,7 +38,7 @@ fn list(path: &str, must_exist: bool, files: &mut Vec<String>) -> Result<(), Str
     // above the path, and then the path.
     let mut kind = None;
     for (end, _) in name.match_indices('/').chain([(name.len(), "")]) {
-        kind = is_folder(&name[..end])?;
+        kind = is_folder(Path::new(&name[..end]))?;
         if kind.is_none() {
             break;
         }
@@ -64,20 +65,22 @@ fn list(path: &str, must_exist: bool, files: &mut Vec<String>) -> Result<(), Str
 }
 
 /// Says if a path is a folder (`true`) or a file (`false`), or gives `None` if it is absent.
-/// Each other thing is an error: zerotrust does not follow a symbolic link.
-fn is_folder(path: &str) -> Result<Option<bool>, String> {
+/// Each other thing is an error: zerotrust does not follow a symbolic link, and to open a pipe
+/// can stop the program. The data, the policy, and the anchor use this one function.
+pub fn is_folder(path: &Path) -> Result<Option<bool>, String> {
+    let name = path.display();
     let kind = match fs::symlink_metadata(path) {
         Ok(data) => data.file_type(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("cannot read `{path}`: {e}.")),
+        Err(e) => return Err(format!("cannot read `{name}`: {e}.")),
     };
     if kind.is_symlink() {
         return Err(format!(
-            "`{path}` is a symbolic link. Protect the real file, not the link."
+            "`{name}` is a symbolic link. zerotrust does not follow a link. Put the real file or folder there."
         ));
     }
     if !kind.is_dir() && !kind.is_file() {
-        return Err(format!("`{path}` is not a file and not a folder."));
+        return Err(format!("`{name}` is not a file and not a folder."));
     }
     Ok(Some(kind.is_dir()))
 }
@@ -101,7 +104,7 @@ fn walk(folder: &str, files: &mut Vec<String>) -> Result<(), String> {
             ));
         };
         let path = format!("{folder}/{name}");
-        match is_folder(&path)? {
+        match is_folder(Path::new(&path))? {
             Some(true) => walk(&path, files)?,
             Some(false) => files.push(path),
             None => {} // It was deleted after the folder was read. It is not there now.
@@ -137,6 +140,11 @@ fn hash(path: &str) -> Result<(u64, String), String> {
 /// Compares a sealed manifest with the manifest of the project now. Gives the path of each
 /// file that differs, and how it differs, in byte order of the path.
 pub fn differences<'a>(sealed: &'a str, now: &'a str) -> Result<Vec<(&'a str, &'a str)>, String> {
+    // This program wrote `now`. Thus only the same bytes mean no difference, and a sealed
+    // manifest in a different form can never be equal to the data.
+    if sealed == now {
+        return Ok(Vec::new());
+    }
     let (sealed, now) = (files(sealed)?, files(now)?);
     let mut lines = Vec::new();
     for (path, record) in &sealed {
@@ -150,12 +158,20 @@ pub fn differences<'a>(sealed: &'a str, now: &'a str) -> Result<Vec<(&'a str, &'
         lines.push((*path, "new file"));
     }
     lines.sort_unstable();
+    if lines.is_empty() {
+        return Err(bad());
+    }
     Ok(lines)
+}
+
+/// The error for a manifest that this program did not write.
+fn bad() -> String {
+    let what = "the manifest of the seal is not in the form that this program writes";
+    format!("{what}. Get the anchor back from a copy, or make a new seal.")
 }
 
 /// Divides the text of a manifest into its files. Gives the size and the hashes of each path.
 fn files(text: &str) -> Result<BTreeMap<&str, (&str, &str)>, String> {
-    let bad = || "a manifest is not in the form that this program writes.".to_string();
     let head = format!("zerotrust manifest 1\nblock {BLOCK}\n");
     let body = text.strip_prefix(head.as_str()).ok_or_else(bad)?;
     let mut files = BTreeMap::new();
@@ -167,7 +183,10 @@ fn files(text: &str) -> Result<BTreeMap<&str, (&str, &str)>, String> {
     for part in body.strip_prefix("file ").ok_or_else(bad)?.split("\nfile ") {
         let (first, hashes) = part.split_once('\n').unwrap_or((part, ""));
         let (size, path) = first.split_once(' ').ok_or_else(bad)?;
-        files.insert(path, (size, hashes.trim_end()));
+        // Two records for one path: the manifest does not have one meaning.
+        if files.insert(path, (size, hashes.trim_end())).is_some() {
+            return Err(bad());
+        }
     }
     Ok(files)
 }

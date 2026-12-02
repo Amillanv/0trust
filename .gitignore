@@ -8,4 +8,5 @@ __pycache__/
 *.egg-info/
 target/
 # A local folder to try zerotrust by hand. It is not in the repository.
-examples/
+# The first `/` means: only the folder in the root, not a folder `examples` in a different place.
+/examples/

@@ -6,6 +6,7 @@ mod policy;
 
 use std::fs;
 use std::io::Write;
+use std::path::Path;
 use std::process::ExitCode;
 
 /// The exit status when zerotrust did not finish its work (SPEC.md, "Verdict": ERROR).
@@ -70,11 +71,22 @@ fn init() -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Reads the bytes of the policy file of the project, or gives `None` if it is absent.
+/// An agent can write this path. Thus zerotrust does not open a link or a pipe there.
+fn policy_bytes() -> Result<Option<Vec<u8>>, String> {
+    let name = policy::FILE;
+    if manifest::is_folder(Path::new(name))?.is_none() {
+        return Ok(None);
+    }
+    let bytes = fs::read(name).map_err(|e| format!("cannot read {name}: {e}."))?;
+    Ok(Some(bytes))
+}
+
 /// Reads the policy of the project. Gives its bytes and its protected paths.
 fn read_policy() -> Result<(Vec<u8>, Vec<String>), String> {
     let name = policy::FILE;
-    let bytes = fs::read(name)
-        .map_err(|e| format!("cannot read {name}: {e}. Run `zerotrust init` in the project."))?;
+    let bytes = policy_bytes()?
+        .ok_or_else(|| format!("{name} is absent. Run `zerotrust init` in the project."))?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| format!("{name} is not UTF-8 text. Write it again as plain text."))?;
     let paths = policy::parse(text)?;
@@ -115,17 +127,16 @@ fn verify(flag: Option<&str>) -> Result<ExitCode, String> {
     // An agent can write the policy of the project. Thus `verify` only compares its bytes. The
     // sealed policy decides which files `verify` examines.
     let name = policy::FILE;
-    let mut failed = match fs::read(name) {
-        Ok(bytes) if bytes == policy.as_bytes() => false,
-        Ok(_) => {
+    let mut failed = match policy_bytes()? {
+        Some(bytes) if bytes == policy.as_bytes() => false,
+        Some(_) => {
             println!("FAIL {name}: the policy changed");
             true
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        None => {
             println!("FAIL {name}: absent");
             true
         }
-        Err(e) => return Err(format!("cannot read {name}: {e}.")),
     };
     let now = manifest::build(&policy::parse(&policy)?, false)?;
     for (path, difference) in manifest::differences(&manifest, &now)? {

@@ -1,6 +1,7 @@
 //! The anchor: a folder outside the project that an agent cannot write (SPEC.md, decision 4).
 //! It keeps each seal in a folder with a number: `seals/1`, `seals/2`, and so on.
 
+use crate::manifest::is_folder;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -31,7 +32,8 @@ pub fn find(flag: Option<&str>) -> Result<PathBuf, String> {
 /// A clock does not decide which seal is the newest (SPEC.md, principle 1).
 pub fn newest(anchor: &Path) -> Result<u64, String> {
     let seals = anchor.join("seals");
-    if !seals.exists() {
+    // A link in the anchor can go into the project, and an agent can write the project.
+    if is_folder(&seals)?.is_none() {
         return Ok(0);
     }
     let read = |e: std::io::Error| format!("cannot read `{}`: {e}.", seals.display());
@@ -94,6 +96,8 @@ pub fn add(anchor: &Path, files: &[(&str, &[u8])]) -> Result<u64, String> {
 /// Reads one file of a seal as text.
 pub fn read(anchor: &Path, number: u64, name: &str) -> Result<String, String> {
     let path = anchor.join("seals").join(number.to_string()).join(name);
+    // No link in the anchor, as in `newest`. An absent file gives the error below.
+    is_folder(&path)?;
     fs::read_to_string(&path).map_err(|e| {
         format!(
             "cannot read `{}`: {e}. Seal {number} is not complete.",

@@ -11,13 +11,15 @@ pub fn parse(text: &str) -> Result<Vec<String>, String> {
     let (mut version, mut protected, mut below_protected) = (false, false, false);
     for (index, raw) in text.lines().enumerate() {
         let fail = |what: String| Err(format!("{FILE}, line {}: {what}", index + 1));
-        let line = raw.trim_end();
+        // The rule has no exception: no tab in a comment, and no tab at the end of a line.
+        if raw.contains('\t') {
+            return fail("the line has a tab. Use spaces.".into());
+        }
+        // Only a space is removed. A different white space stays, and it gives an error below.
+        let line = raw.trim_end_matches(' ');
         let body = line.trim_start_matches(' ');
         if body.is_empty() || body.starts_with('#') {
             continue;
-        }
-        if line.contains('\t') {
-            return fail("the line has a tab. Use spaces.".into());
         }
         // As in YAML, the key ends at the first ": ". Thus a key cannot contain ": ".
         let (key, value) = match (body.split_once(": "), body.strip_suffix(':')) {

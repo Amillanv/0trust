@@ -2,7 +2,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 fn status(args: &[&str]) -> i32 {
     let output = Command::new(env!("CARGO_BIN_EXE_zerotrust"))
@@ -26,14 +27,25 @@ fn run(dir: &Path, args: &[&str]) -> (i32, String) {
 }
 
 /// As `run`, and the variable ZEROTRUST_ANCHOR has this value, or is not set.
+/// A program that does not end fails the test. It does not stop the tests.
 fn run_with_variable(dir: &Path, args: &[&str], anchor: Option<&Path>) -> (i32, String) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
     command.args(args).current_dir(dir);
+    command.stdin(Stdio::null()).stdout(Stdio::piped());
     match anchor {
         Some(path) => command.env("ZEROTRUST_ANCHOR", path),
         None => command.env_remove("ZEROTRUST_ANCHOR"),
     };
-    let output = command.output().unwrap();
+    let mut child = command.spawn().unwrap();
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(10) {
+            child.kill().unwrap();
+            panic!("the program did not end: {args:?}");
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let output = child.wait_with_output().unwrap();
     let text = String::from_utf8(output.stdout).unwrap();
     (output.status.code().unwrap(), text)
 }
@@ -567,7 +579,19 @@ fn a_policy_that_is_not_in_the_subset_gives_error() {
         ),
         ("absolute_path", "  /etc/passwd: immutable\n", "relative"),
         ("four_spaces", "    data/: immutable\n", "two spaces"),
-        ("tab", "\tdata/: immutable\n", "tab"),
+        // The word `immutable` has the letters `tab` in it. Thus the cause is `has a tab`.
+        ("tab", "\tdata/: immutable\n", "has a tab"),
+        ("tab_at_the_end", "  data/: immutable\t\n", "has a tab"),
+        (
+            "tab_in_a_comment",
+            "  # A\tcomment.\n  data/: immutable\n",
+            "has a tab",
+        ),
+        (
+            "space_that_is_not_ascii_at_the_end",
+            "  data/: immutable\u{a0}\n",
+            "unknown rule",
+        ),
         ("nothing", "", "protects nothing"),
     ];
     for (name, lines, cause) in cases {
@@ -647,18 +671,119 @@ fn a_seal_that_is_not_complete_or_not_in_the_known_form_gives_error() {
 #[test]
 fn a_thing_that_is_not_a_file_or_a_folder_gives_error() {
     let (project, anchor) = iris_project("pipe_in_a_folder");
-    let pipe = project.join("data/pipe");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&pipe)
-            .status()
-            .unwrap()
-            .success()
-    );
+    make_pipe(&project.join("data/pipe"));
     let (status, output) = seal(&project, &anchor);
     assert_eq!(status, 2);
     assert!(
         output.starts_with("ERROR ") && output.contains("not a file and not a folder"),
         "{output}"
     );
+}
+
+/// Makes a pipe with the program `mkfifo`.
+#[cfg(unix)]
+fn make_pipe(path: &Path) {
+    let made = Command::new("mkfifo").arg(path).status().unwrap();
+    assert!(made.success());
+}
+
+/// An agent can write the policy file. zerotrust does not open a link or a pipe there.
+#[cfg(unix)]
+#[test]
+fn a_policy_that_is_not_a_real_file_gives_error() {
+    use std::os::unix::fs::symlink;
+    // The link goes to a file with the same bytes. `seal` and `verify` must not follow it.
+    let (project, anchor) = iris_project("policy_link_seal");
+    fs::rename(project.join("zerotrust.yaml"), project.join("real.yaml")).unwrap();
+    symlink("real.yaml", project.join("zerotrust.yaml")).unwrap();
+    let (status, output) = seal(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("symbolic link"),
+        "{output}"
+    );
+    assert!(!anchor.join("seals").exists());
+    let (project, anchor) = sealed_iris_project("policy_link_verify");
+    fs::rename(project.join("zerotrust.yaml"), project.join("real.yaml")).unwrap();
+    symlink("real.yaml", project.join("zerotrust.yaml")).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("symbolic link"),
+        "{output}"
+    );
+    // To open a pipe can stop the program.
+    let (project, anchor) = sealed_iris_project("policy_pipe");
+    fs::remove_file(project.join("zerotrust.yaml")).unwrap();
+    make_pipe(&project.join("zerotrust.yaml"));
+    for (status, output) in [seal(&project, &anchor), verify(&project, &anchor)] {
+        assert_eq!(status, 2);
+        assert!(
+            output.starts_with("ERROR ") && output.contains("not a file and not a folder"),
+            "{output}"
+        );
+    }
+    assert!(!anchor.join("seals/2").exists());
+}
+
+/// A link in the anchor can go into the project, and an agent can write the project.
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_anchor_gives_error() {
+    use std::os::unix::fs::symlink;
+    // The manifest of the seal is a link to a file of the project with the same bytes.
+    let (project, anchor) = sealed_iris_project("anchor_link_to_a_file");
+    let manifest = anchor.join("seals/1/manifest");
+    fs::rename(&manifest, project.join("manifest")).unwrap();
+    symlink(project.join("manifest"), &manifest).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("symbolic link"),
+        "{output}"
+    );
+    // The folder `seals` is a link to a folder of the project.
+    let (project, anchor) = sealed_iris_project("anchor_link_to_a_folder");
+    fs::rename(anchor.join("seals"), project.join("seals")).unwrap();
+    symlink(project.join("seals"), anchor.join("seals")).unwrap();
+    for (status, output) in [verify(&project, &anchor), seal(&project, &anchor)] {
+        assert_eq!(status, 2);
+        assert!(
+            output.starts_with("ERROR ") && output.contains("symbolic link"),
+            "{output}"
+        );
+    }
+    assert!(!project.join("seals/2").exists());
+}
+
+/// Only a sealed manifest that is equal to the manifest of the data, byte for byte, means no
+/// difference. A manifest in a different form gives ERROR, not a verdict.
+#[test]
+fn a_sealed_manifest_in_a_different_form_gives_error() {
+    let head = "zerotrust manifest 1\nblock 1048576\n";
+    let record = |hash: &str| format!("file 4551 data/iris.data\n{hash}\n");
+    let (zeros, ones) = ("0".repeat(64), "1".repeat(64));
+    let cases = [
+        // Two records for one path. The second record is the record of the data.
+        (
+            "two_records",
+            format!("{head}{}{}", record(&zeros), record(IRIS_HASH)),
+        ),
+        // Two records for one path. No record is the record of the data.
+        (
+            "two_wrong_records",
+            format!("{head}{}{}", record(&zeros), record(&ones)),
+        ),
+        ("line_at_the_end", format!("{head}{}\n", record(IRIS_HASH))),
+    ];
+    for (name, text) in cases {
+        let (project, anchor) = sealed_iris_project(&format!("manifest_{name}"));
+        fs::write(anchor.join("seals/1/manifest"), text).unwrap();
+        let (status, output) = verify(&project, &anchor);
+        assert_eq!(status, 2, "{name}: {output}");
+        assert!(
+            output.starts_with("ERROR ") && output.contains("not in the form"),
+            "{name}: {output}"
+        );
+    }
 }

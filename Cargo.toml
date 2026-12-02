@@ -10,15 +10,5 @@ publish = false
 # No build script. All code that runs is in src/.
 build = false
 
-[[bin]]
-name = "zerotrust"
-path = "src/main.rs"
-
-# The old name of the command. The tests use it until they change to the new name.
-# A later change removes it.
-[[bin]]
-name = "0trust"
-path = "src/main.rs"
-
 [lints.rust]
 unsafe_code = "forbid"

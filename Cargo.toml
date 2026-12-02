@@ -7,7 +7,7 @@ description = "zerotrust: deterministic verification of protected data, independ
 repository = "https://github.com/Amillanv/zerotrust"
 license = "Apache-2.0"
 publish = false
-# No build script. All code that runs is in src/.
+# zerotrust has no build script of its own. A dependency can have one.
 build = false
 
 # The owner approved each dependency (SPEC.md, decision 5). The standard library has no

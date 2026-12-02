@@ -134,6 +134,13 @@ its own branch. Thus give each repository secret a small spend limit.
 
 Read [CLAUDE.md](CLAUDE.md). The rules are the same for a person and for an agent.
 
+## Test data
+
+The two files in `tests/data/` are copies of the Iris data set from the UCI Machine Learning
+Repository, with no change. Their license is CC BY 4.0, not the license of the code.
+
+Fisher, R. (1936). Iris [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C56C76
+
 ## License
 
 Apache-2.0. The file [LICENSE](LICENSE) has the text.

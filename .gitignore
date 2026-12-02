@@ -7,3 +7,5 @@ __pycache__/
 .ruff_cache/
 *.egg-info/
 target/
+# A local folder to try zerotrust by hand. It is not in the repository.
+examples/

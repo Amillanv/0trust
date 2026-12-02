@@ -2,7 +2,7 @@
 
 This file is the law for what zerotrust is. Only the owner changes it. If the code disagrees, the code is wrong.
 
-**Current stage: 0.** Work that is not in the current stage is out of scope.
+**Current stage: 1.** Work that is not in the current stage is out of scope.
 
 ## Purpose
 
@@ -11,7 +11,7 @@ the report. No person sees each step. zerotrust is an independent check of that 
 It tells you if protected data changed, what changed, and when.
 Deterministic code gives the verdict. The agent that did the work does not.
 
-zerotrust examines the work, not the person. An honest user sees one line: `PASS`.
+zerotrust examines the work, not the person. An honest user sees one line. It starts with `PASS`.
 
 ## North star
 
@@ -55,7 +55,7 @@ One word has one meaning.
 | Rule | How the records of a file can change. `immutable`: no change. `append_only`: new records at the end only. |
 | Manifest | The hashes of all records of all protected files. |
 | Seal | The signature of the owner on one manifest and one policy. |
-| Anchor | A place that keeps seals and that an agent cannot write. |
+| Anchor | A place that an agent cannot write. It keeps the public key of the owner and the current seal. |
 | Verdict | `PASS` (status 0). `FAIL` (status 1): a change that the rules do not permit. `ERROR` (status 2): the check is not complete. |
 | Receipt | The signed record of one run: the command, the code, the data, the results, and the actor. |
 
@@ -64,7 +64,7 @@ One word has one meaning.
 | Stage | What we build | Complete when |
 |---|---|---|
 | 0 | The repository, the rules, the guardrails. | The checks run on each pull request. |
-| 1 | `init`, `seal`, `verify`. The rule `immutable`. The reader for blocks of bytes: it reads all formats. | A change of one bit in a protected file gives `FAIL`. A change of the policy or the manifest with no new seal gives `FAIL`. |
+| 1 | `init`, `seal`, `verify`. The rule `immutable`. The reader for blocks of bytes: it reads all formats. | A change of one bit in a protected file gives `FAIL`. A change of the policy or the manifest with no new seal gives `FAIL`. A seal that is not the current seal gives `FAIL`. |
 | 2 | The rule `append_only`. The reader for lines (text, CSV). | The verdict names each record that changed. |
 | 3 | `run` and `audit`. | Each result has a receipt. `audit` finds a receipt that is absent or changed. |
 | 4 | `reproduce`. | A second run of a receipt gives the same results, or zerotrust shows the difference. |
@@ -96,6 +96,10 @@ zerotrust cannot:
 The owner made these decisions:
 1. The license is Apache-2.0. The file `LICENSE` has the text.
 2. The policy is a YAML file.
-
-This decision is open. The owner makes it. Do not make it in code.
-1. The type of the signing key, and the first anchor.
+3. The signing key is an Ed25519 SSH key with a passphrase.
+4. The first anchor is a place outside the project. It keeps the public key of the owner and
+   the current seal. `seal` puts the seal there. `verify` uses only that key and that seal.
+   It does not use the key that is in the seal. It does not use a key or a seal from the project.
+   `verify` does the signature check in its own code. The line with `PASS` shows the fingerprint
+   of that key, in the form that `ssh-keygen -l` shows.
+5. Stage 1 adds two dependencies: `sha2` for the hashes and `ed25519-compact` for the signature check.

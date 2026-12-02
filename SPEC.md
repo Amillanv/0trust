@@ -104,9 +104,10 @@ The owner made these decisions:
 4. The first anchor is a folder outside the project. It keeps the public key of the owner and
    each seal, with the policy and the manifest of that seal. The project keeps no manifest and no
    seal. `seal` adds a seal there and deletes none. `seal` gives each seal the next number and
-   signs that number. The newest seal is the seal with the highest number. `verify` uses only
-   that key and the newest seal. It does not use the key that is in the seal. It does not use a
-   key, a seal, or a manifest from the project.
+   signs that number. `seal` also signs the hash of the seal before it. The newest seal is the
+   seal with the highest number. `verify` uses only that key and the newest seal. It reads the
+   seal before the newest seal only for that hash. It does not use the key that is in the seal.
+   It does not use a key, a seal, or a manifest from the project.
    `verify` does the signature check in its own code. The line with `PASS` shows the number of
    the seal and the fingerprint of that key. The fingerprint has the form that `ssh-keygen -l` shows.
 5. Stage 1 adds two dependencies: `sha2` for the hashes and `ed25519-compact` for the signature check.

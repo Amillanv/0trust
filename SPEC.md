@@ -1,21 +1,21 @@
-# 0trust specification
+# zerotrust specification
 
-This file is the law for what 0trust is. Only the owner changes it. If the code disagrees, the code is wrong.
+This file is the law for what zerotrust is. Only the owner changes it. If the code disagrees, the code is wrong.
 
 **Current stage: 0.** Work that is not in the current stage is out of scope.
 
 ## Purpose
 
 One agent can get the data, change the data, train the model, do the evaluation, and write
-the report. No person sees each step. 0trust is an independent check of that work.
+the report. No person sees each step. zerotrust is an independent check of that work.
 It tells you if protected data changed, what changed, and when.
 Deterministic code gives the verdict. The agent that did the work does not.
 
-0trust examines the work, not the person. An honest user sees one line: `PASS`.
+zerotrust examines the work, not the person. An honest user sees one line: `PASS`.
 
 ## North star
 
-- 0trust protects all the data of a project: each file format, each file size, each number of files.
+- zerotrust protects all the data of a project: each file format, each file size, each number of files.
 - It finds a change that is an accident, and it shows where the change is.
 - It finds a change that an agent or a person tried to hide.
 - It links each result to the code, the data, and the actor that made it.
@@ -30,14 +30,14 @@ A change that is against a principle is wrong. No reason makes it correct.
 2. **Fail closed.** Exit status 0 means that all checks ran and all checks passed. An error, a
    file that was not read, or a check that is not built is not a pass.
 3. **Trust anchor.** A verdict depends on a seal. The owner signs the seal with a key that an
-   agent cannot read. 0trust does not trust a file that an agent can write: the data, the
+   agent cannot read. zerotrust does not trust a file that an agent can write: the data, the
    policy, and the manifest.
 4. **Bytes first.** The core compares records. It does not know file formats. A reader divides
    one file format into records. A new format adds a reader and does not change the core.
-5. **Honest report.** A report says what 0trust examined, what it did not examine, and what it
+5. **Honest report.** A report says what zerotrust examined, what it did not examine, and what it
    cannot know.
 6. **Small.** Few lines, few dependencies, no `unsafe` code. `ci/guard.sh` holds the limits.
-7. **Fast.** 0trust reads each byte one time and uses all processors. Each stage gives its
+7. **Fast.** zerotrust reads each byte one time and uses all processors. Each stage gives its
    measured speed on a real data set.
 
 ## Words
@@ -47,10 +47,10 @@ One word has one meaning.
 | Word | Meaning |
 |---|---|
 | Owner | The person who has the signing key. |
-| Agent | A program or a person that changes files in a project. 0trust does not trust an agent. |
-| Policy | One file. It names the protected files and gives each one a rule. |
+| Agent | A program or a person that changes files in a project. zerotrust does not trust an agent. |
+| Policy | One YAML file. It names the protected files and gives each one a rule. |
 | Protected file | A file that the policy names: data, ground truth, evaluation code. |
-| Record | The unit that 0trust compares: a block of bytes, a line, a row, a cell, a triple. |
+| Record | The unit that zerotrust compares: a block of bytes, a line, a row, a cell, a triple. |
 | Reader | A pure function. It gets the bytes of one file and gives the records. |
 | Rule | How the records of a file can change. `immutable`: no change. `append_only`: new records at the end only. |
 | Manifest | The hashes of all records of all protected files. |
@@ -67,20 +67,20 @@ One word has one meaning.
 | 1 | `init`, `seal`, `verify`. The rule `immutable`. The reader for blocks of bytes: it reads all formats. | A change of one bit in a protected file gives `FAIL`. A change of the policy or the manifest with no new seal gives `FAIL`. |
 | 2 | The rule `append_only`. The reader for lines (text, CSV). | The verdict names each record that changed. |
 | 3 | `run` and `audit`. | Each result has a receipt. `audit` finds a receipt that is absent or changed. |
-| 4 | `reproduce`. | A second run of a receipt gives the same results, or 0trust shows the difference. |
+| 4 | `reproduce`. | A second run of a receipt gives the same results, or zerotrust shows the difference. |
 | 5 and up | One reader in each stage: XLSX, NPZ, OWL, images, and others. A real data set selects the next reader. | The reader is a pure function. It has tests with real files. |
 
 We build one stage at a time. The owner starts each stage. Each stage must obey the principles.
 
 ## Limits
 
-0trust assumes:
+zerotrust assumes:
 - An agent cannot read the key of the owner and cannot write to the anchor.
-- The 0trust program that gives a verdict is the real program. The owner or CI runs it. An agent does not report the verdict.
+- The zerotrust program that gives a verdict is the real program. The owner or CI runs it. An agent does not report the verdict.
 
-0trust cannot:
+zerotrust cannot:
 - Tell you if data was correct before the first seal. It shows a change. It does not show the truth.
-- Name the actor of a change that did not go through `0trust run`. It shows between which two seals the change occurred.
+- Name the actor of a change that did not go through `zerotrust run`. It shows between which two seals the change occurred.
 - Stop a change. It finds the change. File permissions and containers stop changes.
 - Protect you from an agent that controls the operating system of the computer that gives the verdict.
 
@@ -88,12 +88,14 @@ We build one stage at a time. The owner starts each stage. Each stage must obey 
 
 - No sandbox of its own, no storage of data versions, no experiment dashboard, no user interface, no server.
 - No model and no network in a verdict.
-- No opinion on the quality of data or of a method. 0trust proves which data and which code gave a result.
+- No opinion on the quality of data or of a method. zerotrust proves which data and which code gave a result.
 - No review process. The Git host does that.
 
-## Open decisions
+## Decisions
 
-The owner decides these. Do not decide them in code.
-1. The license.
-2. The format of the policy file: YAML or TOML.
-3. The type of the signing key, and the first anchor.
+The owner made these decisions:
+1. The license is Apache-2.0. The file `LICENSE` has the text.
+2. The policy is a YAML file.
+
+This decision is open. The owner makes it. Do not make it in code.
+1. The type of the signing key, and the first anchor.

@@ -3,12 +3,19 @@ name = "zerotrust"
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.85"
-description = "0trust: deterministic verification of protected data, independent of the agent that does the work."
-repository = "https://github.com/Amillanv/0trust"
+description = "zerotrust: deterministic verification of protected data, independent of the agent that does the work."
+repository = "https://github.com/Amillanv/zerotrust"
+license = "Apache-2.0"
 publish = false
 # No build script. All code that runs is in src/.
 build = false
 
+[[bin]]
+name = "zerotrust"
+path = "src/main.rs"
+
+# The old name of the command. The tests use it until they change to the new name.
+# A later change removes it.
 [[bin]]
 name = "0trust"
 path = "src/main.rs"

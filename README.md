@@ -21,7 +21,7 @@ Stage 0. The program does not verify data yet. Do not use it to protect data.
 zerotrust is not on crates.io and not on PyPI. The packages with that name there are different
 software from other people. Install zerotrust from this repository:
 
-    cargo install --git https://github.com/Amillanv/zerotrust
+    cargo install --locked --git https://github.com/Amillanv/zerotrust
     zerotrust --version
 
 To build from a clone, run `cargo build --release`. The program is `target/release/zerotrust`.

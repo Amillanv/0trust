@@ -84,6 +84,7 @@ zerotrust cannot:
 - Tell you if data was correct before the first seal. It shows a change. It does not show the truth.
 - Name the actor of a change that did not go through `zerotrust run`. It shows between which two seals the change occurred.
 - Find an old copy of the anchor. A copy with fewer seals gives `PASS` for the old data. The `PASS` line shows the number of the seal.
+- Find a change that an agent makes and takes back while `verify` runs. `verify` examines the files at one time.
 - Stop a change. It finds the change. File permissions and containers stop changes.
 - Protect you from an agent that controls the operating system of the computer that gives the verdict.
 

@@ -618,3 +618,47 @@ fn a_policy_that_is_not_utf8_text_gives_error() {
         "{output}"
     );
 }
+
+/// A seal that `verify` cannot read in full gives ERROR. It does not give a verdict.
+#[test]
+fn a_seal_that_is_not_complete_or_not_in_the_known_form_gives_error() {
+    let (project, anchor) = sealed_iris_project("seal_not_complete");
+    fs::remove_file(anchor.join("seals/1/manifest")).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("not complete"),
+        "{output}"
+    );
+    let (project, anchor) = sealed_iris_project("seal_other_form");
+    let manifest = anchor.join("seals/1/manifest");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, text.replace("manifest 1", "manifest 2")).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("manifest"),
+        "{output}"
+    );
+}
+
+/// zerotrust does not open a thing that is not a file: to open a pipe can stop the program.
+#[cfg(unix)]
+#[test]
+fn a_thing_that_is_not_a_file_or_a_folder_gives_error() {
+    let (project, anchor) = iris_project("pipe_in_a_folder");
+    let pipe = project.join("data/pipe");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (status, output) = seal(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("not a file and not a folder"),
+        "{output}"
+    );
+}

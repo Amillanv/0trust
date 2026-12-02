@@ -12,7 +12,9 @@ zerotrust is an attempt to build a framework that separates those responsibiliti
 
 ## Status
 
-Stage 0. The program does not verify data yet. Do not use it to protect data.
+Stage 1, not complete. `init`, `seal`, and `verify` exist. `verify` finds a file that changed,
+a file that is absent, and a new file, and it gives `FAIL`. It cannot give `PASS`: the signature
+of a seal is not built yet. Do not use it to protect data.
 
 [SPEC.md](SPEC.md) gives the purpose, the principles, the stages, and the limits.
 

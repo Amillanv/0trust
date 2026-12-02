@@ -11,7 +11,7 @@ the report. No person sees each step. zerotrust is an independent check of that 
 It tells you if protected data changed, what changed, and when.
 Deterministic code gives the verdict. The agent that did the work does not.
 
-zerotrust examines the work, not the person. An honest user sees one line: `PASS`.
+zerotrust examines the work, not the person. An honest user sees one line. It starts with `PASS`.
 
 ## North star
 
@@ -100,5 +100,6 @@ The owner made these decisions:
 4. The first anchor is a place outside the project. It keeps the public key of the owner and
    the current seal. `seal` puts the seal there. `verify` uses only that key and that seal.
    It does not use the key that is in the seal. It does not use a key or a seal from the project.
-   `verify` does the signature check in its own code. The `PASS` line also gives the fingerprint of that key.
+   `verify` does the signature check in its own code. The line with `PASS` shows the fingerprint
+   of that key, in the form that `ssh-keygen -l` shows.
 5. Stage 1 adds two dependencies: `sha2` for the hashes and `ed25519-compact` for the signature check.

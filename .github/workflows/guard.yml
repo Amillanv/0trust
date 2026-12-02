@@ -1,0 +1,40 @@
+name: guard
+
+# The deterministic checks of the repository rules (ci/guard.sh), for each pull request.
+#
+# Trust rules of this workflow:
+# - It runs from the base branch (pull_request_target). Thus the workflow and ci/guard.sh are
+#   the copies on the base branch: a pull request cannot change the rules that examine it.
+# - It does not check out and does not run code from the pull request. It reads git objects.
+# - Its token can only read. It uses no secret.
+
+on:
+  pull_request_target:
+
+permissions: {}
+
+concurrency:
+  group: guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the base branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Run the guard of the base branch on the pull request
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --quiet --no-tags origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/origin/pr"
+          bash ci/guard.sh "$BASE_SHA" "$HEAD_SHA"

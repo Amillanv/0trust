@@ -1,0 +1,126 @@
+name: ai-review
+
+# A second reader for each pull request. A model reads the diff and writes one comment.
+# It does not replace the guard, the tests, or the owner.
+#
+# Trust rules of this workflow:
+# - It runs from the base branch (pull_request_target). A pull request cannot change it.
+# - The prompt, the program, and the rules that the model gets come from the base branch.
+# - It does not check out and does not run code from the pull request. It reads the diff as text.
+# - It fails closed. No key, no answer, a diff that is too large, or a HIGH finding is a failure.
+#
+# It needs the repository secret OPENAI_API_KEY. The variable OPENAI_REVIEW_MODEL selects the model.
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+
+permissions: {}
+
+concurrency:
+  group: ai-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  ai-review:
+    # A review costs money. For an author who cannot write to the repository, a maintainer
+    # adds the label "review".
+    if: >-
+      !github.event.pull_request.draft &&
+      (github.event.action != 'labeled' || github.event.label.name == 'review') &&
+      (contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association) ||
+       contains(github.event.pull_request.labels.*.name, 'review'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      REPO: ${{ github.repository }}
+      MODEL: ${{ vars.OPENAI_REVIEW_MODEL || 'gpt-6.2-astra' }}
+      # Bytes. A larger diff is a failure: the model must read all of the diff or none of it.
+      MAX_DIFF: 120000
+    steps:
+      - name: Check out the base branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Make the message
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          gh pr diff "$PR_NUMBER" --repo "$REPO" > diff.txt
+          gh pr diff "$PR_NUMBER" --repo "$REPO" --name-only > files.txt
+          size="$(wc -c < diff.txt)"
+          if [ "$size" -eq 0 ] || [ "$size" -gt "$MAX_DIFF" ]; then
+            echo "::error::The diff has $size bytes. The review reads 1 to $MAX_DIFF bytes. Divide the pull request."
+            exit 1
+          fi
+
+          # Each part is between two marks. A mark has an id that the author cannot know.
+          # Thus text in the pull request cannot look like the end of a part.
+          id="$(openssl rand -hex 8)"
+          part() { printf '<<<%s %s>>>\n' "$1" "$id"; cat; printf '\n<<<END %s %s>>>\n\n' "$1" "$id"; }
+          claim="$PR_TITLE"$'\n\n'"$PR_BODY"
+          {
+            part SPEC < "$GITHUB_WORKSPACE/SPEC.md"
+            part RULES < "$GITHUB_WORKSPACE/CLAUDE.md"
+            part GUARD < "$GITHUB_WORKSPACE/ci/guard.sh"
+            printf '%s\n' "${claim:0:4000}" | part CLAIM
+            part FILES < files.txt
+            part DIFF < diff.txt
+          } > context.txt
+          { cat "$GITHUB_WORKSPACE/.github/review-prompt.txt"; printf '\nThe mark id is %s.\n' "$id"; } > prompt.txt
+          echo "$id" > id.txt
+
+      - name: Ask the model
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          if [ -z "${OPENAI_API_KEY:-}" ]; then
+            echo "::error::The secret OPENAI_API_KEY is not set. There is no review."
+            exit 1
+          fi
+          jq -n --arg model "$MODEL" --rawfile system prompt.txt --rawfile user context.txt \
+            '{model: $model, response_format: {type: "json_object"},
+              messages: [{role: "system", content: $system},
+                         {role: "user", content: $user}]}' > payload.json
+          status="$(curl -sS --max-time 300 -w '%{http_code}' -o response.json \
+            https://api.openai.com/v1/chat/completions \
+            -H 'Content-Type: application/json' \
+            -H "Authorization: Bearer $OPENAI_API_KEY" \
+            -d @payload.json)"
+          if [ "$status" != 200 ]; then
+            echo "::error::The OpenAI API gave the status $status."
+            jq -r '.error.message // .' response.json || true
+            exit 1
+          fi
+
+      - name: Write the comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          result=0
+          {
+            printf '### AI review (%s)\n\n' "$MODEL"
+            printf 'A model wrote this comment. It read all of the diff and the rules of the base branch. '
+            printf 'It cannot run code. A program deleted each finding with a quote that is not in the text. '
+            printf 'A model can be wrong, and text in a pull request can deceive it. '
+            printf 'A person must do a check of each finding.\n\n'
+            python3 -I "$GITHUB_WORKSPACE/.github/review.py" response.json context.txt "$(cat id.txt)" || result=$?
+          } > comment.md
+
+          # One comment for each pull request: a new push replaces it.
+          gh pr comment "$PR_NUMBER" --repo "$REPO" --body-file comment.md --edit-last --create-if-none \
+            || gh pr comment "$PR_NUMBER" --repo "$REPO" --body-file comment.md
+          exit "$result"

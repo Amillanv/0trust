@@ -3,7 +3,7 @@
 use std::process::Command;
 
 fn status(args: &[&str]) -> i32 {
-    let output = Command::new(env!("CARGO_BIN_EXE_0trust"))
+    let output = Command::new(env!("CARGO_BIN_EXE_zerotrust"))
         .args(args)
         .output()
         .unwrap();

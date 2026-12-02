@@ -1,4 +1,4 @@
-# 0trust
+# zerotrust
 
 Scientific integrity infrastructure for AI-assisted research.
 
@@ -8,7 +8,7 @@ Consider the growing number of scientists and engineers using coding agents to d
 
 That is an enormous concentration of trust.
 
-0trust is an attempt to build a framework that separates those responsibilities and provides deterministic verification independently of the coding agent.
+zerotrust is an attempt to build a framework that separates those responsibilities and provides deterministic verification independently of the coding agent.
 
 ## Status
 
@@ -16,20 +16,25 @@ Stage 0. The program does not verify data yet. Do not use it to protect data.
 
 [SPEC.md](SPEC.md) gives the purpose, the principles, the stages, and the limits.
 
-## Build
+## Install
 
-    cargo build --release
-    ./target/release/0trust --version
+zerotrust is not on crates.io and not on PyPI. The packages with that name there are different
+software from other people. Install zerotrust from this repository:
 
-The package name is `zerotrust`. The command is `0trust`.
+    cargo install --git https://github.com/Amillanv/zerotrust
+    zerotrust --version
+
+To build from a clone, run `cargo build --release`. The program is `target/release/zerotrust`.
+
+The package, the repository, and the command have one name: `zerotrust`.
 
 ## How this repository protects itself
 
-0trust obeys its own idea: the guard that examines a change comes from `main`, not from the change.
+zerotrust obeys its own idea: the guard that examines a change comes from `main`, not from the change.
 
 | Control | What it does |
 |---|---|
-| [SPEC.md](SPEC.md) | The law for what 0trust is. Only the owner changes it. |
+| [SPEC.md](SPEC.md) | The law for what zerotrust is. Only the owner changes it. |
 | [ci/guard.sh](ci/guard.sh) | Deterministic checks: document size, source size, a number of tests that does not go down, no rule change in a code change. |
 | Workflow `guard` | Runs the guard of `main` on each pull request. A pull request cannot change the guard that examines it. |
 | Workflow `test` | Format, lints, and tests of the pull request. The workflow gives this job no secret and a token that can only read. |
@@ -128,3 +133,7 @@ its own branch. Thus give each repository secret a small spend limit.
 ## Contribute
 
 Read [CLAUDE.md](CLAUDE.md). The rules are the same for a person and for an agent.
+
+## License
+
+Apache-2.0. The file [LICENSE](LICENSE) has the text.

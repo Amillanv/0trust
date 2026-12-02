@@ -27,9 +27,23 @@ protected:
 ";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    command().unwrap_or_else(|message| {
+        println!("ERROR {message}");
+        ExitCode::from(ERROR)
+    })
+}
+
+/// Runs the command that the arguments name.
+fn command() -> Result<ExitCode, String> {
+    // `std::env::args` stops the program when an argument is not UTF-8 text. That is not a
+    // verdict. Thus zerotrust reads the arguments as they are, and it gives an ERROR line.
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string())
+        .collect::<Result<_, _>>()
+        .map_err(|_| "an argument is not UTF-8 text. Give a path that is UTF-8 text.")?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let result = match args[..] {
+    match args[..] {
         ["--version"] => {
             println!("zerotrust {}", env!("CARGO_PKG_VERSION"));
             Ok(ExitCode::SUCCESS)
@@ -43,11 +57,7 @@ fn main() -> ExitCode {
             "Use: zerotrust <init | seal | verify | --version> [--anchor <folder>]. See SPEC.md."
                 .into(),
         ),
-    };
-    result.unwrap_or_else(|message| {
-        println!("ERROR {message}");
-        ExitCode::from(ERROR)
-    })
+    }
 }
 
 /// Writes the first policy file. It does not replace a file: the owner wrote that one.

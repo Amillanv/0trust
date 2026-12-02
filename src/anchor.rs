@@ -17,15 +17,29 @@ pub fn find(flag: Option<&str>) -> Result<PathBuf, String> {
             .map_err(|_| format!("no anchor. Give `--anchor <folder>` or set {VARIABLE}."))?,
     };
     let project = fs::canonicalize(".").map_err(|e| format!("cannot read the project: {e}."))?;
-    match fs::canonicalize(&given).ok().filter(|path| path.is_dir()) {
-        None => Err(format!(
-            "the anchor `{given}` is not a folder. Make it outside the project."
-        )),
-        Some(anchor) if anchor.starts_with(&project) => Err(format!(
-            "the anchor `{given}` is inside the project. Use a folder that an agent cannot write."
-        )),
-        Some(anchor) => Ok(anchor),
+    let absent = || format!("the anchor `{given}` is not a folder. Make it outside the project.");
+    // An agent can change a link that is in the project, and then the link goes to a different
+    // anchor. Thus zerotrust follows the path one part at a time, and it stops at such a link.
+    let mut anchor = project.clone();
+    for part in Path::new(&given).components() {
+        anchor.push(part);
+        if anchor.starts_with(&project) && anchor.is_symlink() {
+            return Err(format!(
+                "the anchor `{given}` goes through a symbolic link that is in the project. An agent can change that link. Give the real path."
+            ));
+        }
+        anchor = fs::canonicalize(&anchor).map_err(|_| absent())?;
     }
+    // A path with no part is not the project folder: it is no path.
+    if given.is_empty() || !anchor.is_dir() {
+        return Err(absent());
+    }
+    if anchor.starts_with(&project) {
+        return Err(format!(
+            "the anchor `{given}` is inside the project. Use a folder that an agent cannot write."
+        ));
+    }
+    Ok(anchor)
 }
 
 /// Gives the number of the newest seal, or 0. The numbers are 1, 2, and so on, with no gap.
@@ -69,25 +83,36 @@ pub fn newest(anchor: &Path) -> Result<u64, String> {
 }
 
 /// Adds the next seal: a folder with these files. It never changes a seal that is there.
-/// The folder gets its number in one step. Thus a folder with a number is always complete.
 pub fn add(anchor: &Path, files: &[(&str, &[u8])]) -> Result<u64, String> {
+    let new = anchor.join("new");
+    // `create_dir` fails if the folder is there. Thus only one `seal` writes at a time. The
+    // folder is not in `seals`. Thus a `seal` that did not end does not stop `verify`.
+    fs::create_dir(&new).map_err(|e| {
+        format!(
+            "cannot make `{}`: {e}. If no other `seal` runs now, delete that folder.",
+            new.display()
+        )
+    })?;
+    let result = write(anchor, &new, files);
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&new);
+    }
+    result
+}
+
+/// Writes the files into `new`. Then the folder gets the next number in one step. Thus a
+/// folder with a number is always complete.
+fn write(anchor: &Path, new: &Path, files: &[(&str, &[u8])]) -> Result<u64, String> {
     let number = newest(anchor)? + 1;
     let seals = anchor.join("seals");
-    let (new, done) = (
-        seals.join(format!("{number}.new")),
-        seals.join(number.to_string()),
-    );
-    let write = || -> std::io::Result<()> {
-        fs::create_dir_all(&seals)?;
-        // `create_dir` fails if the folder is there. Thus two runs at the same time cannot
-        // write into one folder.
-        fs::create_dir(&new)?;
+    let steps = || -> std::io::Result<()> {
         for (name, bytes) in files {
             fs::write(new.join(name), bytes)?;
         }
-        fs::rename(&new, &done)
+        fs::create_dir_all(&seals)?;
+        fs::rename(new, seals.join(number.to_string()))
     };
-    write().map_err(|e| {
+    steps().map_err(|e| {
         format!(
             "cannot write seal {number} into `{}`: {e}.",
             seals.display()

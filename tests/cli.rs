@@ -303,6 +303,10 @@ fn seal_stops_when_the_anchor_is_not_a_folder_outside_the_project() {
         output.starts_with("ERROR ") && output.contains("anchor"),
         "{output}"
     );
+    // A variable with no value is not the project folder.
+    let (status, output) = run(&project, &["seal", "--anchor", ""]);
+    assert_eq!(status, 2);
+    assert!(output.contains("is not a folder"), "{output}");
     let inside = project.join("anchor");
     fs::create_dir(&inside).unwrap();
     let (status, output) = seal(&project, &inside);
@@ -482,6 +486,8 @@ fn an_anchor_with_a_gap_or_with_an_entry_that_is_not_a_seal_gives_error() {
         output.starts_with("ERROR ") && output.contains("seal 2 is absent"),
         "{output}"
     );
+    // A `seal` that fails takes its folder `new` away.
+    assert!(!anchor.join("new").exists());
     let (project, anchor) = iris_project("anchor_other_entry");
     fs::create_dir(anchor.join("seals")).unwrap();
     fs::write(anchor.join("seals/01"), "not a seal").unwrap();
@@ -786,4 +792,80 @@ fn a_sealed_manifest_in_a_different_form_gives_error() {
             "{name}: {output}"
         );
     }
+}
+
+/// An agent can change a link that is in the project, and then the link goes to a different
+/// anchor. Thus the path to the anchor must not go through such a link.
+#[cfg(unix)]
+#[test]
+fn an_anchor_path_through_a_link_in_the_project_gives_error() {
+    use std::os::unix::fs::symlink;
+    let (project, anchor) = sealed_iris_project("anchor_through_a_link");
+    // The first link is the anchor path. The second link is in the middle of the path.
+    symlink(&anchor, project.join("to_anchor")).unwrap();
+    symlink("..", project.join("up")).unwrap();
+    for path in ["to_anchor", "up/anchor"] {
+        for command in ["verify", "seal"] {
+            let (status, output) = run(&project, &[command, "--anchor", path]);
+            assert_eq!(status, 2, "{command} {path}: {output}");
+            assert!(
+                output.starts_with("ERROR ") && output.contains("link that is in the project"),
+                "{command} {path}: {output}"
+            );
+        }
+    }
+    assert!(!anchor.join("seals/2").exists());
+    // zerotrust knows only that an agent can write the project. A link in a different place
+    // is permitted: `verify` finds seal 1.
+    symlink(&anchor, anchor.with_file_name("link_outside")).unwrap();
+    let (status, output) = run(&project, &["verify", "--anchor", "../link_outside"]);
+    assert_eq!(status, 2);
+    assert!(
+        output.contains("seal 1") && output.contains("no signature"),
+        "{output}"
+    );
+}
+
+/// `seal` writes in the folder `new` of the anchor, and only one `seal` writes at a time.
+/// A `seal` that did not end leaves that folder. It stops the next `seal`, but not `verify`.
+#[test]
+fn a_seal_that_did_not_end_stops_the_next_seal_but_not_verify() {
+    let (project, anchor) = sealed_iris_project("seal_did_not_end");
+    fs::create_dir(anchor.join("new")).unwrap();
+    fs::write(anchor.join("new/policy"), "a part of a seal").unwrap();
+    let (status, output) = seal(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("delete that folder"),
+        "{output}"
+    );
+    assert!(!anchor.join("seals/2").exists());
+    fs::copy("tests/data/bezdekIris.data", project.join("data/iris.data")).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 1);
+    assert_eq!(output, "FAIL data/iris.data: changed\n");
+    // The owner deletes the folder. Then `seal` adds seal 2 and leaves no folder `new`.
+    fs::remove_dir_all(anchor.join("new")).unwrap();
+    let (_, output) = seal(&project, &anchor);
+    assert!(output.contains("seal 2"), "{output}");
+    assert!(anchor.join("seals/2/manifest").is_file() && !anchor.join("new").exists());
+}
+
+/// An argument that is not UTF-8 text gives ERROR. It must not stop the program in a
+/// different way.
+#[cfg(unix)]
+#[test]
+fn an_argument_that_is_not_utf8_text_gives_error() {
+    use std::os::unix::ffi::OsStrExt;
+    let output = Command::new(env!("CARGO_BIN_EXE_zerotrust"))
+        .args(["verify", "--anchor"])
+        .arg(std::ffi::OsStr::from_bytes(&[0xff]))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.starts_with("ERROR ") && text.contains("not UTF-8"),
+        "{text}"
+    );
 }

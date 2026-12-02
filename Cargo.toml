@@ -1,0 +1,17 @@
+[package]
+name = "zerotrust"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+description = "0trust: deterministic verification of protected data, independent of the agent that does the work."
+repository = "https://github.com/Amillanv/0trust"
+publish = false
+# No build script. All code that runs is in src/.
+build = false
+
+[[bin]]
+name = "0trust"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_code = "forbid"

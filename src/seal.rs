@@ -4,7 +4,7 @@
 
 use ed25519_compact::{PublicKey, Signature};
 use sha2::{Digest, Sha256, Sha512};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// The namespace of the signature. A signature that the owner made for a different purpose
@@ -88,26 +88,44 @@ pub fn sha256(bytes: &[u8]) -> String {
 }
 
 /// Gives the text that the owner signs for one seal. The number is in the text. Thus an agent
-/// cannot give an old seal a new number. The hash of the seal before it is in the text. Thus
-/// a change of an old seal is found. The text is not a file: `verify` makes it again.
-pub fn text(number: u64, policy: &str, manifest: &str, before: Option<&str>) -> String {
-    let hash = |text: &str| sha256(text.as_bytes());
-    let (policy, manifest) = (hash(policy), hash(manifest));
-    let before = before.map_or("none".to_string(), hash);
+/// cannot give an old seal a new number. The hash of the seal file before it is in the text:
+/// it joins each seal to the one before it. `verify` examines the newest seal only, not the
+/// seals before it. The text is not a file: `verify` makes it again.
+pub fn text(number: u64, policy: &[u8], manifest: &[u8], before: Option<&[u8]>) -> String {
+    let (policy, manifest) = (sha256(policy), sha256(manifest));
+    let before = before.map_or("none".to_string(), sha256);
     format!(
         "zerotrust seal 1\nnumber {number}\npolicy {policy}\nmanifest {manifest}\nbefore {before}\n"
     )
 }
 
-/// Makes the signature of a text file with `ssh-keygen`, and gives the text of the signature.
+/// Finds `ssh-keygen` in the PATH, as a shell does. An agent can write the project. Thus a
+/// program that is in the project is not run: it would get the key file and the passphrase.
+fn program() -> Result<PathBuf, String> {
+    let name = format!("ssh-keygen{}", std::env::consts::EXE_SUFFIX);
+    let folders = std::env::var_os("PATH").unwrap_or_default();
+    let mut files = std::env::split_paths(&folders).map(|folder| folder.join(&name));
+    let found = files.find(|file| file.is_file());
+    let real = found.and_then(|file| std::fs::canonicalize(file).ok());
+    let file = real.ok_or("cannot find `ssh-keygen` in the PATH. Install OpenSSH.")?;
+    if std::fs::canonicalize(".").is_ok_and(|project| !file.starts_with(project)) {
+        return Ok(file);
+    }
+    Err(format!(
+        "the `ssh-keygen` of the PATH is in the project: `{}`. An agent can write it. Take that folder out of the PATH.",
+        file.display()
+    ))
+}
+
+/// Makes the signature of a text file with `ssh-keygen`, and gives the bytes of the signature.
 /// `ssh-keygen` reads the key file and asks for the passphrase. zerotrust does not read it.
-pub fn sign(file: &Path, key_file: &str) -> Result<String, String> {
+pub fn sign(file: &Path, key_file: &str) -> Result<Vec<u8>, String> {
     // No option for the hash: `sha512` is the default of each `ssh-keygen` that can sign, and
     // an old one does not know the option. The check of `seal` finds a different hash.
     let options = ["-q", "-Y", "sign", "-n", NAMESPACE];
     // The output of `ssh-keygen` is not the output of zerotrust. Its messages go to the
     // standard error.
-    let mut command = Command::new("ssh-keygen");
+    let mut command = Command::new(program()?);
     command.args(options).args(["-f", key_file]).arg(file);
     let status = command.stdout(Stdio::null()).status();
     let status = status.map_err(|e| format!("cannot run `ssh-keygen`: {e}. Install OpenSSH."))?;
@@ -116,7 +134,7 @@ pub fn sign(file: &Path, key_file: &str) -> Result<String, String> {
         return Err(format!("`ssh-keygen` did not sign. {fix}"));
     }
     let signature = file.with_extension("sig");
-    std::fs::read_to_string(&signature).map_err(|e| format!("cannot read the new signature: {e}."))
+    std::fs::read(&signature).map_err(|e| format!("cannot read the new signature: {e}."))
 }
 
 /// Adds bytes as one string of SSH: the length in 4 bytes, and then the bytes.
@@ -127,7 +145,7 @@ fn put(to: &mut Vec<u8>, bytes: &[u8]) {
 
 /// Says if a seal file is the signature of this key for this text. The key is the key of the
 /// anchor. zerotrust does not use the key that is in the seal (SPEC.md, decision 4).
-pub fn is_good(seal: &str, key: &[u8], text: &str) -> bool {
+pub fn is_good(seal: &[u8], key: &[u8], text: &str) -> bool {
     // A seal has one form: these bytes, and then the 64 bytes of the signature. zerotrust
     // makes these bytes from the key of the anchor and compares. It reads no field of the seal.
     let mut start = b"SSHSIG\0\0\0\x01".to_vec();
@@ -153,7 +171,8 @@ pub fn is_good(seal: &str, key: &[u8], text: &str) -> bool {
 
 /// Gives the bytes of a seal file. Gives `None` if the file is not in the one form that
 /// `ssh-keygen` writes: the two marks, and lines of 70 signs of base64 with padding.
-fn bytes_of(seal: &str) -> Option<Vec<u8>> {
+fn bytes_of(seal: &[u8]) -> Option<Vec<u8>> {
+    let seal = std::str::from_utf8(seal).ok()?;
     let body = seal.strip_prefix(BEGIN)?.strip_suffix(END)?;
     let bytes = decode(&body.replace('\n', ""))?;
     let mut base64 = encode(&bytes);

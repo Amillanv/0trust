@@ -111,7 +111,8 @@ fn write_new(path: &Path, text: &str) -> Result<(), String> {
 fn init() -> Result<ExitCode, String> {
     let name = policy::FILE;
     write_new(Path::new(name), FIRST_POLICY)?;
-    println!("{name} is ready. Add the protected paths, then run `zerotrust seal`.");
+    let next = "zerotrust init --anchor <folder> --key <public key file>";
+    println!("{name} is ready. Name the protected paths in it. The next step is `{next}`.");
     Ok(ExitCode::SUCCESS)
 }
 
@@ -127,7 +128,8 @@ fn init_key(flag: Option<&str>, file: &str) -> Result<ExitCode, String> {
     })?;
     write_new(&anchor.join(anchor::KEY), &seal::key_line(&blob))?;
     let fingerprint = seal::fingerprint(&blob);
-    println!("key.pub is in the anchor. Fingerprint: {fingerprint}");
+    let next = "zerotrust seal --key <key file>";
+    println!("key.pub is in the anchor. The next step is `{next}`. Fingerprint: {fingerprint}");
     Ok(ExitCode::SUCCESS)
 }
 
@@ -185,7 +187,12 @@ fn sign(
         1 => None,
         _ => Some(anchor::read(anchor, number - 1, "seal")?),
     };
-    let text = seal::text(number, policy, &manifest, before.as_deref());
+    let text = seal::text(
+        number,
+        policy.as_bytes(),
+        manifest.as_bytes(),
+        before.as_deref(),
+    );
     let fail = |e: std::io::Error| format!("cannot write seal {number} into the anchor: {e}.");
     for (name, content) in [("policy", policy), ("manifest", &manifest), ("text", &text)] {
         fs::write(new.join(name), content).map_err(fail)?;
@@ -231,8 +238,9 @@ fn verify(flag: Option<&str>) -> Result<ExitCode, String> {
         1 => None,
         _ => Some(anchor::read(&anchor, number - 1, "seal")?),
     };
-    // The signature comes first. If it is not good, the policy and the manifest of the seal
-    // are not from the owner, and zerotrust does not compare the data with them.
+    // The signature comes first, on the bytes as they are. If it is not good, the policy and
+    // the manifest of the seal are not from the owner: zerotrust does not read them as text,
+    // and it does not compare the data with them.
     let text = seal::text(number, &policy, &manifest, before.as_deref());
     if !seal::is_good(&signature, &key, &text) {
         line(&format!(
@@ -240,6 +248,11 @@ fn verify(flag: Option<&str>) -> Result<ExitCode, String> {
         ));
         return Ok(ExitCode::from(FAIL));
     }
+    let as_text = |bytes: Vec<u8>, name: &str| {
+        String::from_utf8(bytes)
+            .map_err(|_| format!("the {name} of seal {number} is not UTF-8 text. Make a new seal."))
+    };
+    let (policy, manifest) = (as_text(policy, "policy")?, as_text(manifest, "manifest")?);
     // An agent can write the policy of the project. Thus `verify` only compares its bytes. The
     // sealed policy decides which files `verify` examines.
     let name = policy::FILE;

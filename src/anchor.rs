@@ -133,12 +133,12 @@ pub fn key(anchor: &Path) -> Result<String, String> {
     fs::read_to_string(&path).map_err(|e| format!("cannot read `{}`: {e}.", path.display()))
 }
 
-/// Reads one file of a seal as text.
-pub fn read(anchor: &Path, number: u64, name: &str) -> Result<String, String> {
+/// Reads the bytes of one file of a seal. They are not text before the signature is good.
+pub fn read(anchor: &Path, number: u64, name: &str) -> Result<Vec<u8>, String> {
     let path = anchor.join("seals").join(number.to_string()).join(name);
     // No link in the anchor, as in `newest`. An absent file gives the error below.
     is_folder(&path)?;
-    fs::read_to_string(&path).map_err(|e| {
+    fs::read(&path).map_err(|e| {
         format!(
             "cannot read `{}`: {e}. Seal {number} is not complete.",
             path.display()

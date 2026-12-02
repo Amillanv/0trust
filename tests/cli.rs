@@ -365,8 +365,10 @@ fn no_check_is_never_a_pass() {
 #[test]
 fn init_writes_a_policy_that_protects_nothing() {
     let project = folder("init_writes");
-    let (status, _) = run(&project, &["init"]);
+    let (status, output) = run(&project, &["init"]);
     assert_eq!(status, 0);
+    // The line names the next step, with the flags that the step needs.
+    assert!(output.contains("init --anchor <folder> --key"), "{output}");
     let text = fs::read_to_string(project.join("zerotrust.yaml")).unwrap();
     assert!(text.contains("\nversion: 1\nprotected:\n"), "{text}");
     // The new policy names no path. Thus `seal` must stop and must say why.
@@ -1138,6 +1140,7 @@ fn init_puts_the_public_key_into_the_anchor_and_shows_its_fingerprint() {
         output.ends_with(&format!("Fingerprint: {fingerprint}\n")),
         "{output}"
     );
+    assert!(output.contains("seal --key <key file>"), "{output}");
     // `init` for the anchor writes nothing into the project.
     let mut names: Vec<_> = fs::read_dir(&project)
         .unwrap()
@@ -1251,9 +1254,10 @@ fn one_changed_byte_in_the_anchor_is_never_a_pass() {
     ] {
         let file = anchor.join(name);
         let good = fs::read(&file).unwrap();
-        for index in 0..good.len() {
+        // Two changes for each byte: one bit, and a byte that is not UTF-8 text.
+        for (index, change) in (0..good.len()).flat_map(|index| [(index, 1), (index, 0xff)]) {
             let mut bytes = good.clone();
-            bytes[index] ^= 1;
+            bytes[index] = if change == 1 { bytes[index] ^ 1 } else { 0xff };
             fs::write(&file, bytes).unwrap();
             let result = verify(&project, &anchor);
             if name == "key.pub" {
@@ -1262,7 +1266,7 @@ fn one_changed_byte_in_the_anchor_is_never_a_pass() {
                 assert!(status == 1 || status == 2, "{name}, byte {index}: {output}");
                 assert!(!output.contains("PASS"), "{name}, byte {index}: {output}");
             } else {
-                assert_eq!(result, bad_seal(1), "{name}, byte {index}");
+                assert_eq!(result, bad_seal(1), "{name}, byte {index}, {change}");
             }
         }
         fs::write(&file, good).unwrap();
@@ -1339,21 +1343,19 @@ fn an_old_seal_gives_fail_and_an_old_seal_in_the_project_changes_nothing() {
     state("tests/data/iris.data", IRIS_POLICY);
     let lines = "FAIL zerotrust.yaml: the policy changed\nFAIL data/iris.data: changed\n";
     assert_eq!(verify(&project, &anchor), (1, lines.to_string()));
-    // The project is in state B, and the files of seal A and its key are in the project.
-    // `verify` does not use a key, a seal, or a manifest from the project.
+    // The project is in state B. The files of seal A are in the project, and a `key.pub` of a
+    // different key. `verify` does not use a key, a seal, or a manifest from the project.
     state("tests/data/bezdekIris.data", &policy_b);
-    for name in [
-        "seals/1/policy",
-        "seals/1/manifest",
-        "seals/1/seal",
-        "key.pub",
-    ] {
+    for name in ["seals/1/policy", "seals/1/manifest", "seals/1/seal"] {
         let copy = project.join(Path::new(name).file_name().unwrap());
         fs::copy(anchor.join(name), copy).unwrap();
     }
-    let (status, output) = verify(&project, &anchor);
-    assert!(output.starts_with("PASS seal 2 SHA256:"), "{output}");
-    assert_eq!(status, 0);
+    let other = make_key(&anchor.with_file_name("."), "other", "ed25519").with_extension("pub");
+    fs::copy(&other, project.join("key.pub")).unwrap();
+    let fingerprint = real_fingerprint(&owner_key(&anchor).with_extension("pub"));
+    assert_ne!(fingerprint, real_fingerprint(&other));
+    let pass = (0, format!("PASS seal 2 {fingerprint}\n"));
+    assert_eq!(verify(&project, &anchor), pass);
 }
 
 #[test]
@@ -1445,7 +1447,7 @@ fn seal_adds_nothing_when_the_new_signature_is_not_good() {
     command.args(["seal", "--anchor", anchor.to_str().unwrap(), "--key"]);
     command.arg(owner_key(&anchor)).current_dir(&project);
     command.env("PATH", &anchor);
-    nothing("no ssh-keygen", finish(command), "cannot run `ssh-keygen`");
+    nothing("no ssh-keygen", finish(command), "cannot find `ssh-keygen`");
     // An anchor with no key.
     let key = fs::read(anchor.join("key.pub")).unwrap();
     fs::remove_file(anchor.join("key.pub")).unwrap();
@@ -1533,4 +1535,45 @@ fn seal_signs_with_a_key_that_has_a_passphrase() {
             .1
             .starts_with("PASS seal 1 SHA256:")
     );
+}
+
+/// An agent can write the project. Thus `seal` does not run an `ssh-keygen` that is in the
+/// project: that program would get the key file and the passphrase of the owner.
+#[cfg(unix)]
+#[test]
+fn seal_does_not_run_an_ssh_keygen_that_is_in_the_project() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let (project, anchor) = iris_project("seal_program_in_the_project");
+    let tools = project.join("tools");
+    fs::create_dir(&tools).unwrap();
+    // If this program runs, it makes the file `ran` next to it.
+    let script = "#!/bin/sh\ntouch \"$(dirname \"$0\")/ran\"\nexit 1\n";
+    fs::write(tools.join("ssh-keygen"), script).unwrap();
+    fs::set_permissions(tools.join("ssh-keygen"), fs::Permissions::from_mode(0o755)).unwrap();
+    // A folder that is not in the project, with a link to the program in the project.
+    let outside = anchor.with_file_name("outside");
+    fs::create_dir(&outside).unwrap();
+    symlink(tools.join("ssh-keygen"), outside.join("ssh-keygen")).unwrap();
+    let paths = [
+        tools.to_str().unwrap().to_string(),
+        "tools".to_string(),
+        outside.to_str().unwrap().to_string(),
+    ];
+    for first in paths {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
+        command.args(["seal", "--anchor", anchor.to_str().unwrap(), "--key"]);
+        command.arg(owner_key(&anchor)).current_dir(&project);
+        command.env("PATH", format!("{first}:/usr/bin:/bin"));
+        let (status, output) = finish(command);
+        assert_eq!(status, 2, "{first}: {output}");
+        assert!(
+            output.starts_with("ERROR ") && output.contains("is in the project"),
+            "{first}: {output}"
+        );
+        assert!(!tools.join("ran").exists(), "{first}");
+        assert!(
+            !anchor.join("seals").exists() && !anchor.join("new").exists(),
+            "{first}"
+        );
+    }
 }

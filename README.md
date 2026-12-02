@@ -62,6 +62,7 @@ An agent must not be able to write the anchor or to read the signing key.
 - After a change that you approve, run `seal` again. `verify` uses the newest seal.
 - The variable `ZEROTRUST_ANCHOR` can give the anchor in place of `--anchor`.
 - A program that reads the verdict uses the status, not the text.
+- `seal` runs the first `ssh-keygen` of the PATH. It does not run one that is in the project.
 
 ## How this repository protects itself
 

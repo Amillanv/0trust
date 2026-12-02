@@ -66,7 +66,7 @@ One word has one meaning.
 | Stage | What we build | Complete when |
 |---|---|---|
 | 0 | The repository, the rules, the guardrails. | The checks run on each pull request. |
-| 1 | `init`, `seal`, `verify`. The rule `immutable`. The reader for blocks of bytes: it reads all formats. | A change of one bit in a protected file gives `FAIL`. A change of the policy or the manifest with no new seal gives `FAIL`. A seal that is not the newest seal gives `FAIL`. |
+| 1 | `init`, `seal`, `verify`. The rule `immutable`. The reader for blocks of bytes: it reads all formats. | A change of one bit in a protected file gives `FAIL`. A change of the policy or the manifest with no new seal gives `FAIL`. A seal that is not the newest seal of the anchor gives `FAIL`. |
 | 2 | The rule `append_only`. The reader for lines (text, CSV). | The verdict names each record that changed. |
 | 3 | `run` and `audit`. | Each result has a receipt in the anchor. `audit` finds a receipt that is absent or changed. `audit` shows what changed between two seals, and which key made each seal. |
 | 4 | `reproduce`. | A second run of a receipt gives the same results, or zerotrust shows the difference. |
@@ -101,10 +101,11 @@ The owner made these decisions:
 2. The policy is a YAML file.
 3. The signing key is an Ed25519 SSH key with a passphrase.
 4. The first anchor is a folder outside the project. It keeps the public key of the owner and
-   each seal, with the policy and the manifest of that seal. `seal` adds a seal there and deletes
-   none. `seal` gives each seal the next number and signs that number. The newest seal is the
-   seal with the highest number. `verify` uses only that key and the newest seal. It does not use
-   the key that is in the seal. It does not use a key, a seal, or a manifest from the project.
+   each seal, with the policy and the manifest of that seal. The project keeps no manifest and no
+   seal. `seal` adds a seal there and deletes none. `seal` gives each seal the next number and
+   signs that number. The newest seal is the seal with the highest number. `verify` uses only
+   that key and the newest seal. It does not use the key that is in the seal. It does not use a
+   key, a seal, or a manifest from the project.
    `verify` does the signature check in its own code. The line with `PASS` shows the number of
    the seal and the fingerprint of that key. The fingerprint has the form that `ssh-keygen -l` shows.
 5. Stage 1 adds two dependencies: `sha2` for the hashes and `ed25519-compact` for the signature check.

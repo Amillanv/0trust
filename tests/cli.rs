@@ -956,3 +956,147 @@ fn a_control_character_does_not_start_a_new_line_of_output() {
     );
     assert_eq!(output.matches(char::is_control).count(), 1, "{output:?}");
 }
+
+/// Makes a throwaway key with no passphrase, with the real `ssh-keygen`. Gives the path of
+/// the private key. The public key is in the file with `.pub` at the end.
+fn make_key(dir: &Path, name: &str, kind: &str) -> PathBuf {
+    let path = dir.join(name);
+    let made = Command::new("ssh-keygen")
+        .args(["-q", "-t", kind, "-N", "", "-C", "owner@computer", "-f"])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    path
+}
+
+/// Gives the fingerprint that the real `ssh-keygen -l` shows for a key file: field 2.
+fn real_fingerprint(file: &Path) -> String {
+    let output = Command::new("ssh-keygen")
+        .arg("-l")
+        .arg("-f")
+        .arg(file)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    text.split(' ').nth(1).unwrap().to_string()
+}
+
+/// Runs `init` for the anchor, with the anchor and the key file as flags.
+fn init_key(project: &Path, anchor: &Path, key: &Path) -> (i32, String) {
+    let (anchor, key) = (anchor.to_str().unwrap(), key.to_str().unwrap());
+    run(project, &["init", "--anchor", anchor, "--key", key])
+}
+
+#[test]
+fn init_puts_the_public_key_into_the_anchor_and_shows_its_fingerprint() {
+    let (project, anchor) = iris_project("init_key");
+    let public = make_key(&anchor.with_file_name("."), "key", "ed25519").with_extension("pub");
+    let (status, output) = init_key(&project, &anchor, &public);
+    assert_eq!(status, 0, "{output}");
+    // The file has the type and the key. It does not have the comment: a comment often names
+    // a person and a computer.
+    let given = fs::read_to_string(&public).unwrap();
+    let fields: Vec<&str> = given.split(' ').collect();
+    assert!(given.contains("owner@computer"));
+    let written = fs::read_to_string(anchor.join("key.pub")).unwrap();
+    assert_eq!(written, format!("{} {}\n", fields[0], fields[1]));
+    // The fingerprint is equal to that of the real `ssh-keygen`, for the file of the owner
+    // and for the file that zerotrust wrote.
+    let fingerprint = real_fingerprint(&public);
+    assert!(fingerprint.starts_with("SHA256:") && fingerprint.len() == 50);
+    assert_eq!(fingerprint, real_fingerprint(&anchor.join("key.pub")));
+    assert!(
+        output.ends_with(&format!("Fingerprint: {fingerprint}\n")),
+        "{output}"
+    );
+    // `init` for the anchor writes nothing into the project.
+    let mut names: Vec<_> = fs::read_dir(&project)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["data", "zerotrust.yaml"]);
+}
+
+/// Who can replace the key of the anchor can make each seal. Thus `init` never replaces it.
+#[test]
+fn init_does_not_replace_the_key_of_the_anchor() {
+    let (project, anchor) = iris_project("init_key_two_times");
+    let root = anchor.with_file_name(".");
+    let first = make_key(&root, "first", "ed25519").with_extension("pub");
+    let second = make_key(&root, "second", "ed25519").with_extension("pub");
+    assert_eq!(init_key(&project, &anchor, &first).0, 0);
+    let written = fs::read_to_string(anchor.join("key.pub")).unwrap();
+    let (status, output) = init_key(&project, &anchor, &second);
+    assert_eq!(status, 2);
+    assert!(output.starts_with("ERROR "), "{output}");
+    assert_eq!(fs::read_to_string(anchor.join("key.pub")).unwrap(), written);
+}
+
+#[test]
+fn init_gives_error_for_a_file_that_is_not_one_ed25519_public_key() {
+    let (project, anchor) = iris_project("init_key_bad");
+    let root = anchor.with_file_name(".");
+    let private = make_key(&root, "key", "ed25519");
+    let good = fs::read_to_string(private.with_extension("pub")).unwrap();
+    let key = good.split(' ').nth(1).unwrap();
+    let other_kind = make_key(&root, "other_kind", "ecdsa").with_extension("pub");
+    let cases = [
+        ("two_keys", format!("{good}{good}")),
+        ("no_key", "ssh-ed25519\n".to_string()),
+        ("not_base64", "ssh-ed25519 !!!! owner\n".to_string()),
+        ("a_short_key", format!("ssh-ed25519 {}\n", &key[..64])),
+        ("one_more_byte", format!("ssh-ed25519 {key}AA==\n")),
+        // The same key with one more sign, or with padding that it does not need. A text of a
+        // key has one form.
+        ("one_more_sign", format!("ssh-ed25519 {key}A\n")),
+        ("padding", format!("ssh-ed25519 {key}=\n")),
+        ("a_different_name_of_the_type", format!("ssh-rsa {key}\n")),
+        ("a_space_at_the_start", format!(" {good}")),
+    ];
+    let mut files = vec![private, other_kind, root.join("absent.pub")];
+    for (name, text) in cases {
+        let file = root.join(name);
+        fs::write(&file, text).unwrap();
+        files.push(file);
+    }
+    for file in files {
+        let (status, output) = init_key(&project, &anchor, &file);
+        assert_eq!(status, 2, "{file:?}: {output}");
+        assert!(output.starts_with("ERROR "), "{file:?}: {output}");
+        // The line names the file. It shows nothing of a file that can be a private key.
+        assert_eq!(output.lines().count(), 1, "{output}");
+        assert!(
+            !output.contains("PRIVATE") && output.len() < 400,
+            "{output}"
+        );
+        assert!(!anchor.join("key.pub").exists(), "{file:?}");
+    }
+}
+
+/// The flags have no fixed order, and the variable gives the anchor. `init` with an anchor
+/// and no key is not a command.
+#[test]
+fn init_for_the_anchor_reads_its_flags_in_each_order() {
+    let (project, anchor) = iris_project("init_key_flags");
+    let public = make_key(&anchor.with_file_name("."), "key", "ed25519").with_extension("pub");
+    let (anchor_text, key) = (anchor.to_str().unwrap(), public.to_str().unwrap());
+    let (status, output) = run(&project, &["init", "--anchor", anchor_text]);
+    assert_eq!(status, 2);
+    assert!(output.starts_with("ERROR Use: "), "{output}");
+    let two_times = ["init", "--key", key, "--key", key, "--anchor", anchor_text];
+    assert_eq!(run(&project, &two_times).0, 2);
+    assert!(!anchor.join("key.pub").exists());
+    let (status, output) = run(&project, &["init", "--key", key, "--anchor", anchor_text]);
+    assert_eq!(status, 0, "{output}");
+    fs::remove_file(anchor.join("key.pub")).unwrap();
+    let (status, output) = run_with_variable(&project, &["init", "--key", key], Some(&anchor));
+    assert_eq!(status, 0, "{output}");
+    assert!(anchor.join("key.pub").is_file());
+    // The rules for the anchor are the same as for `seal`.
+    let (status, output) = run(&project, &["init", "--key", key, "--anchor", "data"]);
+    assert_eq!(status, 2);
+    assert!(output.contains("inside the project"), "{output}");
+}

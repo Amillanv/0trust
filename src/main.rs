@@ -3,6 +3,7 @@
 mod anchor;
 mod manifest;
 mod policy;
+mod seal;
 
 use std::fs;
 use std::io::Write;
@@ -58,41 +59,74 @@ fn command() -> Result<ExitCode, String> {
         .collect::<Result<_, _>>()
         .map_err(|_| "an argument is not UTF-8 text. Give a path that is UTF-8 text.")?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    match args[..] {
-        ["--version"] => {
+    let (name, rest) = args.split_first().unwrap_or((&"", &[]));
+    match (*name, flags(rest)) {
+        ("--version", _) if rest.is_empty() => {
             println!("zerotrust {}", env!("CARGO_PKG_VERSION"));
             Ok(ExitCode::SUCCESS)
         }
-        ["init"] => init(),
-        ["seal"] => seal(None),
-        ["seal", "--anchor", folder] => seal(Some(folder)),
-        ["verify"] => verify(None),
-        ["verify", "--anchor", folder] => verify(Some(folder)),
-        _ => Err(
-            "Use: zerotrust <init | seal | verify | --version> [--anchor <folder>]. See SPEC.md."
-                .into(),
-        ),
+        ("init", Some((None, None))) => init(),
+        ("init", Some((anchor, Some(key)))) => init_key(anchor, key),
+        ("seal", Some((anchor, None))) => seal(anchor),
+        ("verify", Some((anchor, None))) => verify(anchor),
+        _ => Err("Use: zerotrust <init | seal | verify | --version> [--anchor <folder>] [--key <file>]. See SPEC.md.".into()),
     }
+}
+
+/// Reads the flags after the command: `--anchor <folder>` and `--key <file>`, each one time
+/// at the most, in each order. Gives `None` for each other argument.
+fn flags<'a>(args: &[&'a str]) -> Option<(Option<&'a str>, Option<&'a str>)> {
+    let (mut anchor, mut key) = (None, None);
+    for pair in args.chunks(2) {
+        match pair {
+            ["--anchor", value] if anchor.is_none() => anchor = Some(*value),
+            ["--key", value] if key.is_none() => key = Some(*value),
+            _ => return None,
+        }
+    }
+    Some((anchor, key))
+}
+
+/// Writes a new file. It does not replace a file that is there. Then it does the check of
+/// `init`: the file on the disk is the file that it wrote.
+fn write_new(path: &Path, text: &str) -> Result<(), String> {
+    let name = path.display();
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| format!("cannot make `{name}`: {e}. `init` does not replace a file."))?;
+    let written = file.write_all(text.as_bytes());
+    drop(file);
+    if written.is_err() || fs::read_to_string(path).ok().as_deref() != Some(text) {
+        return Err(format!(
+            "`{name}` is not what `init` wrote. Delete it and run `init` again."
+        ));
+    }
+    Ok(())
 }
 
 /// Writes the first policy file. It does not replace a file: the owner wrote that one.
 fn init() -> Result<ExitCode, String> {
     let name = policy::FILE;
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(name)
-        .map_err(|e| format!("cannot make {name}: {e}. zerotrust does not replace a policy."))?;
-    file.write_all(FIRST_POLICY.as_bytes())
-        .map_err(|e| format!("cannot write {name}: {e}. Delete the file and run `init` again."))?;
-    drop(file);
-    // The check of `init`: the file on the disk is the file that it wrote.
-    if fs::read(name).ok().as_deref() != Some(FIRST_POLICY.as_bytes()) {
-        return Err(format!(
-            "{name} is not what `init` wrote. Delete it and run `init` again."
-        ));
-    }
+    write_new(Path::new(name), FIRST_POLICY)?;
     println!("{name} is ready. Add the protected paths, then run `zerotrust seal`.");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Puts the public key of the owner into the anchor. It does not replace a key: who can
+/// replace the key of the anchor can make each seal.
+fn init_key(flag: Option<&str>, file: &str) -> Result<ExitCode, String> {
+    let anchor = anchor::find(flag)?;
+    let text =
+        fs::read_to_string(file).map_err(|e| format!("cannot read the key file `{file}`: {e}."))?;
+    // The message shows nothing of the file: the owner can give a private key by accident.
+    let blob = seal::key(&text).ok_or_else(|| {
+        format!("`{file}` is not one Ed25519 public key. Give the file with `.pub` at the end: one line that starts with `ssh-ed25519`.")
+    })?;
+    write_new(&anchor.join(anchor::KEY), &seal::key_line(&blob))?;
+    let fingerprint = seal::fingerprint(&blob);
+    println!("key.pub is in the anchor. Fingerprint: {fingerprint}");
     Ok(ExitCode::SUCCESS)
 }
 

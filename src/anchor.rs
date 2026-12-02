@@ -8,6 +8,9 @@ use std::path::{Component, Path, PathBuf};
 /// The variable that gives the anchor when the flag `--anchor` is absent.
 const VARIABLE: &str = "ZEROTRUST_ANCHOR";
 
+/// The name of the file in the anchor that has the public key of the owner.
+pub const KEY: &str = "key.pub";
+
 /// Finds the anchor: the flag, or the variable. zerotrust has no default place, because an
 /// agent can prepare a default place.
 pub fn find(flag: Option<&str>) -> Result<PathBuf, String> {

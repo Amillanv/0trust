@@ -1,7 +1,7 @@
 # Rules for agents
 
 These rules are for each agent that works in this repository: Claude Code, Codex, and others.
-`SPEC.md` is the law for what 0trust is. This file is the law for how you work.
+`SPEC.md` is the law for what zerotrust is. This file is the law for how you work.
 Read `SPEC.md` before you start.
 
 ## The owner decides

@@ -7,8 +7,14 @@ description = "zerotrust: deterministic verification of protected data, independ
 repository = "https://github.com/Amillanv/zerotrust"
 license = "Apache-2.0"
 publish = false
-# No build script. All code that runs is in src/.
+# zerotrust has no build script of its own. A dependency can have one.
 build = false
+
+# The owner approved each dependency (SPEC.md, decision 5). The standard library has no
+# SHA-256 and no Ed25519. No default features: zerotrust uses only the minimum of each crate.
+[dependencies]
+sha2 = { version = "0.10.9", default-features = false }
+ed25519-compact = { version = "2.6.1", default-features = false }
 
 [lints.rust]
 unsafe_code = "forbid"

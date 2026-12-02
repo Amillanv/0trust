@@ -22,14 +22,40 @@ fn folder(name: &str) -> PathBuf {
 
 /// Runs the real program in `dir`. Gives the exit status and the standard output.
 fn run(dir: &Path, args: &[&str]) -> (i32, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_zerotrust"))
-        .args(args)
-        .current_dir(dir)
-        .env_remove("ZEROTRUST_ANCHOR")
-        .output()
-        .unwrap();
+    run_with_variable(dir, args, None)
+}
+
+/// As `run`, and the variable ZEROTRUST_ANCHOR has this value, or is not set.
+fn run_with_variable(dir: &Path, args: &[&str], anchor: Option<&Path>) -> (i32, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
+    command.args(args).current_dir(dir);
+    match anchor {
+        Some(path) => command.env("ZEROTRUST_ANCHOR", path),
+        None => command.env_remove("ZEROTRUST_ANCHOR"),
+    };
+    let output = command.output().unwrap();
     let text = String::from_utf8(output.stdout).unwrap();
     (output.status.code().unwrap(), text)
+}
+
+const IRIS_HASH: &str = "6f608b71a7317216319b4d27b4d9bc84e6abd734eda7872b71a458569e2656c0";
+const IRIS_POLICY: &str = "version: 1\nprotected:\n  data/: immutable\n";
+
+/// Makes a project that protects the folder `data/` with the Iris file, and an empty anchor
+/// next to the project. Gives the project and the anchor.
+fn iris_project(name: &str) -> (PathBuf, PathBuf) {
+    let root = folder(name);
+    let (project, anchor) = (root.join("project"), root.join("anchor"));
+    fs::create_dir_all(project.join("data")).unwrap();
+    fs::create_dir(&anchor).unwrap();
+    fs::copy("tests/data/iris.data", project.join("data/iris.data")).unwrap();
+    fs::write(project.join("zerotrust.yaml"), IRIS_POLICY).unwrap();
+    (project, anchor)
+}
+
+/// Runs `seal` with the anchor as a flag.
+fn seal(project: &Path, anchor: &Path) -> (i32, String) {
+    run(project, &["seal", "--anchor", anchor.to_str().unwrap()])
 }
 
 /// Runs `seal` in a new project that has only a policy with this text.
@@ -82,11 +108,212 @@ fn init_does_not_replace_a_policy() {
 }
 
 #[test]
-fn seal_reads_a_good_policy() {
+fn seal_reads_a_good_policy_and_then_needs_an_anchor() {
     let text = "# A comment.\nversion: 1\nprotected:\n  data/iris.data: immutable\n\n  evaluation/: immutable\n";
     let (status, output) = seal_policy("policy_good", text);
     assert_eq!(status, 2);
-    assert!(output.contains("2 protected paths"), "{output}");
+    // The line is about the anchor. Thus the policy was good.
+    assert!(output.starts_with("ERROR no anchor"), "{output}");
+}
+
+#[test]
+fn seal_stops_when_the_anchor_is_not_a_folder_outside_the_project() {
+    let (project, anchor) = iris_project("anchor_bad");
+    let (status, output) = seal(&project, &anchor.join("absent"));
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("anchor"),
+        "{output}"
+    );
+    let inside = project.join("anchor");
+    fs::create_dir(&inside).unwrap();
+    let (status, output) = seal(&project, &inside);
+    assert_eq!(status, 2);
+    assert!(output.contains("inside the project"), "{output}");
+    assert!(!inside.join("seals").exists() && !anchor.join("seals").exists());
+}
+
+#[test]
+fn seal_writes_the_policy_and_the_manifest_into_the_anchor() {
+    let (project, anchor) = iris_project("seal_writes");
+    let (status, output) = seal(&project, &anchor);
+    // Item 2 has no signature. Thus `seal` cannot finish its work, and it must say so.
+    assert_eq!(status, 2);
+    assert!(
+        output.contains("seal 1") && output.contains("ERROR "),
+        "{output}"
+    );
+    assert!(output.contains("signature"), "{output}");
+    let sealed = anchor.join("seals/1");
+    assert_eq!(
+        fs::read_to_string(sealed.join("policy")).unwrap(),
+        IRIS_POLICY
+    );
+    let expected =
+        format!("zerotrust manifest 1\nblock 1048576\nfile 4551 data/iris.data\n{IRIS_HASH}\n");
+    assert_eq!(
+        fs::read_to_string(sealed.join("manifest")).unwrap(),
+        expected
+    );
+    // The project keeps no manifest and no seal (SPEC.md, decision 4).
+    let mut names: Vec<_> = fs::read_dir(&project)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["data", "zerotrust.yaml"]);
+}
+
+#[test]
+fn the_same_data_gives_the_same_manifest_and_each_seal_gets_the_next_number() {
+    let (project, anchor) = iris_project("seal_two_times");
+    seal(&project, &anchor);
+    let (_, output) = seal(&project, &anchor);
+    assert!(output.contains("seal 2"), "{output}");
+    let first = fs::read(anchor.join("seals/1/manifest")).unwrap();
+    assert_eq!(first, fs::read(anchor.join("seals/2/manifest")).unwrap());
+    // A different folder on the disk gives the same bytes: the manifest has no absolute path.
+    let (project, anchor) = iris_project("seal_in_a_different_place");
+    seal(&project, &anchor);
+    assert_eq!(first, fs::read(anchor.join("seals/1/manifest")).unwrap());
+}
+
+#[test]
+fn the_variable_gives_the_anchor_and_the_flag_wins() {
+    let (project, anchor) = iris_project("anchor_variable");
+    let second = anchor.with_file_name("second_anchor");
+    fs::create_dir(&second).unwrap();
+    run_with_variable(&project, &["seal"], Some(&anchor));
+    assert!(anchor.join("seals/1/manifest").exists());
+    let flag = ["seal", "--anchor", second.to_str().unwrap()];
+    run_with_variable(&project, &flag, Some(&anchor));
+    assert!(second.join("seals/1/manifest").exists());
+    assert!(!anchor.join("seals/2").exists());
+}
+
+#[test]
+fn seal_gives_one_hash_for_each_block_of_each_file() {
+    let (project, anchor) = iris_project("seal_blocks");
+    fs::remove_file(project.join("data/iris.data")).unwrap();
+    // One block of zeros and 5 bytes more: two blocks. The hashes come from `shasum -a 256`.
+    let mut big = vec![0u8; 1 << 20];
+    big.extend_from_slice(b"hello");
+    fs::write(project.join("data/big.bin"), big).unwrap();
+    fs::write(project.join("data/empty"), "").unwrap();
+    // A file in a protected folder can have a name that the policy cannot have.
+    fs::create_dir(project.join("data/sub")).unwrap();
+    fs::write(project.join("data/sub/my file \u{e9}.txt"), "abc").unwrap();
+    seal(&project, &anchor);
+    let expected = "zerotrust manifest 1\nblock 1048576\n\
+        file 1048581 data/big.bin\n\
+        30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58\n\
+        2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\n\
+        file 0 data/empty\n\
+        file 3 data/sub/my file \u{e9}.txt\n\
+        ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n";
+    assert_eq!(
+        fs::read_to_string(anchor.join("seals/1/manifest")).unwrap(),
+        expected
+    );
+}
+
+/// The policy has a good form, but a path does not agree with the disk. `seal` must stop, and
+/// it must write nothing into the anchor.
+#[test]
+fn a_path_of_the_policy_that_does_not_agree_with_the_disk_gives_error() {
+    let cases = [
+        (
+            "no such file",
+            "  examples/iris/data/iris.data: immutable\n",
+            "examples/iris/data",
+        ),
+        ("a folder with no `/`", "  data: immutable\n", "is a folder"),
+        (
+            "a file with `/`",
+            "  data/iris.data/: immutable\n",
+            "is not a folder",
+        ),
+    ];
+    for (case, line, cause) in cases {
+        let (project, anchor) = iris_project("policy_and_disk");
+        let policy = format!("version: 1\nprotected:\n{line}");
+        fs::write(project.join("zerotrust.yaml"), policy).unwrap();
+        let (status, output) = seal(&project, &anchor);
+        assert_eq!(status, 2, "{case}: {output}");
+        assert!(
+            output.starts_with("ERROR ") && output.contains(cause),
+            "{case}: {output}"
+        );
+        assert!(!anchor.join("seals/1").exists(), "{case}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symbolic_link_in_a_protected_path_gives_error() {
+    use std::os::unix::fs::symlink;
+    // A link in a protected folder.
+    let (project, anchor) = iris_project("link_in_a_folder");
+    symlink("iris.data", project.join("data/link")).unwrap();
+    let (status, output) = seal(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.contains("data/link") && output.contains("symbolic link"),
+        "{output}"
+    );
+    // The protected file is a link.
+    let (project, anchor) = iris_project("link_as_a_file");
+    fs::rename(project.join("data"), project.join("real")).unwrap();
+    symlink("real/iris.data", project.join("iris.data")).unwrap();
+    let policy = "version: 1\nprotected:\n  iris.data: immutable\n";
+    fs::write(project.join("zerotrust.yaml"), policy).unwrap();
+    let (status, output) = seal(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(output.contains("symbolic link"), "{output}");
+    // A folder above the protected file is a link.
+    let (project, anchor) = iris_project("link_as_a_folder");
+    fs::rename(project.join("data"), project.join("real")).unwrap();
+    symlink("real", project.join("data")).unwrap();
+    let (status, output) = seal(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(output.contains("symbolic link"), "{output}");
+    assert!(!anchor.join("seals/1").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_name_with_a_control_character_gives_error() {
+    let (project, anchor) = iris_project("name_with_a_new_line");
+    fs::write(project.join("data/two\nlines"), "x").unwrap();
+    let (status, output) = seal(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("control character"),
+        "{output}"
+    );
+}
+
+#[test]
+fn an_anchor_with_a_gap_or_with_an_entry_that_is_not_a_seal_gives_error() {
+    let (project, anchor) = iris_project("anchor_gap");
+    seal(&project, &anchor);
+    fs::create_dir(anchor.join("seals/3")).unwrap();
+    let (status, output) = seal(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("seal 2 is absent"),
+        "{output}"
+    );
+    let (project, anchor) = iris_project("anchor_other_entry");
+    fs::create_dir(anchor.join("seals")).unwrap();
+    fs::write(anchor.join("seals/01"), "not a seal").unwrap();
+    let (status, output) = seal(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("is not a seal"),
+        "{output}"
+    );
+    assert!(!anchor.join("seals/1").exists());
 }
 
 #[test]

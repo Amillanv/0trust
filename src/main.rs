@@ -1,5 +1,7 @@
 //! zerotrust: deterministic verification of protected data. SPEC.md is the law for this program.
 
+mod anchor;
+mod manifest;
 mod policy;
 
 use std::fs;
@@ -30,9 +32,15 @@ fn main() -> ExitCode {
             Ok(())
         }
         ["init"] => init(),
-        ["seal"] => seal(),
-        ["verify"] => Err("`verify` is not built yet. No check ran.".into()),
-        _ => Err("Use: zerotrust <init | seal | verify | --version>. See SPEC.md.".into()),
+        ["seal"] => seal(None),
+        ["seal", "--anchor", folder] => seal(Some(folder)),
+        ["verify"] | ["verify", "--anchor", _] => {
+            Err("`verify` is not built yet. No check ran.".into())
+        }
+        _ => Err(
+            "Use: zerotrust <init | seal | verify | --version> [--anchor <folder>]. See SPEC.md."
+                .into(),
+        ),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -75,10 +83,24 @@ fn read_policy() -> Result<(Vec<u8>, Vec<String>), String> {
     Ok((bytes, paths))
 }
 
-fn seal() -> Result<(), String> {
-    let (_, paths) = read_policy()?;
-    let count = paths.len();
+/// Adds the next seal to the anchor: a copy of the policy, and the manifest of the data.
+fn seal(flag: Option<&str>) -> Result<(), String> {
+    let (policy, paths) = read_policy()?;
+    let anchor = anchor::find(flag)?;
+    let manifest = manifest::build(&paths)?;
+    let files = [
+        ("policy", policy.as_slice()),
+        ("manifest", manifest.as_bytes()),
+    ];
+    let number = anchor::add(&anchor, &files)?;
+    let count = manifest
+        .lines()
+        .filter(|line| line.starts_with("file "))
+        .count();
+    println!(
+        "seal {number} is in the anchor: the policy and the manifest. Protected files: {count}."
+    );
     Err(format!(
-        "the policy is good: {count} protected paths. The manifest is not built yet."
+        "seal {number} has no signature. The signature is not built yet."
     ))
 }

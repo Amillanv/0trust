@@ -107,7 +107,13 @@ fn walk(folder: &str, files: &mut Vec<String>) -> Result<(), String> {
         match is_folder(Path::new(&path))? {
             Some(true) => walk(&path, files)?,
             Some(false) => files.push(path),
-            None => {} // It was deleted after the folder was read. It is not there now.
+            // It was there when zerotrust read the folder. A file that zerotrust did not read
+            // is not a pass (SPEC.md, principle 2).
+            None => {
+                return Err(format!(
+                    "`{path}` went away while zerotrust read `{folder}`. Run the command again."
+                ));
+            }
         }
     }
     Ok(())

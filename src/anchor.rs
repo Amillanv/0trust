@@ -78,7 +78,10 @@ pub fn add(anchor: &Path, files: &[(&str, &[u8])]) -> Result<u64, String> {
         seals.join(number.to_string()),
     );
     let write = || -> std::io::Result<()> {
-        fs::create_dir_all(&new)?;
+        fs::create_dir_all(&seals)?;
+        // `create_dir` fails if the folder is there. Thus two runs at the same time cannot
+        // write into one folder.
+        fs::create_dir(&new)?;
         for (name, bytes) in files {
             fs::write(new.join(name), bytes)?;
         }

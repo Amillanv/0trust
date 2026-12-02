@@ -20,6 +20,7 @@ zerotrust examines the work, not the person. An honest user sees one line. It st
 - It finds a change that an agent or a person tried to hide.
 - It links each result to the code, the data, and the actor that made it.
 - A person who is not an engineer can read the verdict and can trust it.
+- It finds an old copy of the anchor. A second place that an agent cannot write keeps the number of the newest seal.
 
 ## Principles
 
@@ -27,9 +28,8 @@ A change that is against a principle is wrong. No reason makes it correct.
 
 1. **Deterministic.** The same data and the same policy give the same verdict. A model, a
    network, or a clock has no effect on a verdict.
-2. **Fail closed.** For `verify`, exit status 0 means that all checks ran and all checks passed.
-   For `init`, `seal`, and `--version`, exit status 0 means that the command did all of its work.
-   An error, a file that was not read, or a check that is not built is not a pass.
+2. **Fail closed.** Exit status 0 means that all checks ran and all checks passed. An error, a
+   file that was not read, or a check that is not built is not a pass.
 3. **Trust anchor.** A verdict depends on a seal. The owner signs the seal with a key that an
    agent cannot read. zerotrust does not trust a file that an agent can write: the data and the
    policy of the project.
@@ -40,7 +40,7 @@ A change that is against a principle is wrong. No reason makes it correct.
 6. **Small.** Few lines and few dependencies. The code of zerotrust has no `unsafe` code and no
    build script. A dependency that the owner approved can have them. `ci/guard.sh` holds the limits.
 7. **Fast.** zerotrust reads each byte one time and uses all processors. Each stage gives its
-   measured speed, and it states the data set and the computer.
+   measured speed on a real data set, and it states the data set and the computer.
 
 ## Words
 
@@ -83,6 +83,7 @@ zerotrust assumes:
 zerotrust cannot:
 - Tell you if data was correct before the first seal. It shows a change. It does not show the truth.
 - Name the actor of a change that did not go through `zerotrust run`. It shows between which two seals the change occurred.
+- Find an old copy of the anchor. A copy with fewer seals gives `PASS` for the old data. The `PASS` line shows the number of the seal.
 - Stop a change. It finds the change. File permissions and containers stop changes.
 - Protect you from an agent that controls the operating system of the computer that gives the verdict.
 
@@ -101,11 +102,11 @@ The owner made these decisions:
 3. The signing key is an Ed25519 SSH key with a passphrase.
 4. The first anchor is a folder outside the project. It keeps the public key of the owner and
    each seal, with the policy and the manifest of that seal. `seal` adds a seal there and deletes
-   none. `seal` gives each seal the next number. The newest seal is the seal with the highest
-   number. `verify` uses only that key and the newest seal. It does not use the key that is in
-   the seal. It does not use a key, a seal, or a manifest from the project.
-   `verify` does the signature check in its own code. The line with `PASS` shows the fingerprint
-   of that key, in the form that `ssh-keygen -l` shows.
+   none. `seal` gives each seal the next number and signs that number. The newest seal is the
+   seal with the highest number. `verify` uses only that key and the newest seal. It does not use
+   the key that is in the seal. It does not use a key, a seal, or a manifest from the project.
+   `verify` does the signature check in its own code. The line with `PASS` shows the number of
+   the seal and the fingerprint of that key. The fingerprint has the form that `ssh-keygen -l` shows.
 5. Stage 1 adds two dependencies: `sha2` for the hashes and `ed25519-compact` for the signature check.
 6. zerotrust reads an anchor as a folder. It has no network code. A different tool can copy the
    folder to and from a cloud store.

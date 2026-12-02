@@ -174,15 +174,41 @@ fn seal(flag: Option<&str>) -> Result<ExitCode, String> {
     ))
 }
 
-/// Compares the project with the newest seal of the anchor. Prints one line for each difference.
+/// Reads the public key of the owner from the anchor. Gives the blob of the key.
+fn anchor_key(anchor: &Path) -> Result<Vec<u8>, String> {
+    let text = anchor::key(anchor)?;
+    // The file must be the file that `init` wrote, byte for byte.
+    let blob = seal::key(&text).filter(|blob| seal::key_line(blob) == text);
+    blob.ok_or_else(|| {
+        "the file `key.pub` of the anchor is not a key that `init` wrote. Get the anchor back from a copy.".into()
+    })
+}
+
+/// Examines the newest seal of the anchor, and then compares the project with it. Prints one
+/// line for each difference, or the one line of the good verdict.
 fn verify(flag: Option<&str>) -> Result<ExitCode, String> {
     let anchor = anchor::find(flag)?;
     let number = anchor::newest(&anchor)?;
     if number == 0 {
         return Err("the anchor has no seal. Run `zerotrust seal` first.".into());
     }
+    let key = anchor_key(&anchor)?;
     let policy = anchor::read(&anchor, number, "policy")?;
     let manifest = anchor::read(&anchor, number, "manifest")?;
+    let signature = anchor::read(&anchor, number, "seal")?;
+    let before = match number {
+        1 => None,
+        _ => Some(anchor::read(&anchor, number - 1, "seal")?),
+    };
+    // The signature comes first. If it is not good, the policy and the manifest of the seal
+    // are not from the owner, and zerotrust does not compare the data with them.
+    let text = seal::text(number, &policy, &manifest, before.as_deref());
+    if !seal::is_good(&signature, &key, &text) {
+        line(&format!(
+            "FAIL seal {number}: the signature is not good for the key of the anchor"
+        ));
+        return Ok(ExitCode::from(FAIL));
+    }
     // An agent can write the policy of the project. Thus `verify` only compares its bytes. The
     // sealed policy decides which files `verify` examines.
     let name = policy::FILE;
@@ -205,8 +231,6 @@ fn verify(flag: Option<&str>) -> Result<ExitCode, String> {
     if failed {
         return Ok(ExitCode::from(FAIL));
     }
-    // No line of a check that did not finish has the word of the good verdict in it.
-    Err(format!(
-        "seal {number} has no signature, and the signature check is not built yet. zerotrust found no difference, but it cannot give a verdict."
-    ))
+    line(&format!("PASS seal {number} {}", seal::fingerprint(&key)));
+    Ok(ExitCode::SUCCESS)
 }

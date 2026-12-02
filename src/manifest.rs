@@ -1,7 +1,7 @@
 //! The manifest: the hashes of all records of all protected files (SPEC.md, "Words").
 //! In Stage 1 a record is a block of bytes of one fixed size.
 
-use sha2::{Digest, Sha256};
+use crate::seal::sha256;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
@@ -131,9 +131,7 @@ fn hash(path: &str) -> Result<(u64, String), String> {
             .read_to_end(&mut block)
             .map_err(fail)? as u64;
         if count > 0 {
-            for byte in Sha256::digest(&block) {
-                hashes.push_str(&format!("{byte:02x}"));
-            }
+            hashes.push_str(&sha256(&block));
             hashes.push('\n');
             size += count;
         }

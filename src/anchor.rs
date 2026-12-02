@@ -139,6 +139,17 @@ fn write(anchor: &Path, new: &Path, files: &[(&str, &[u8])]) -> Result<u64, Stri
     Ok(number)
 }
 
+/// Reads the file with the public key of the owner as text.
+pub fn key(anchor: &Path) -> Result<String, String> {
+    let path = anchor.join(KEY);
+    // No link in the anchor, as in `newest`.
+    if is_folder(&path)?.is_none() {
+        let fix = "Run `zerotrust init --anchor <folder> --key <public key file>`.";
+        return Err(format!("the anchor has no key. {fix}"));
+    }
+    fs::read_to_string(&path).map_err(|e| format!("cannot read `{}`: {e}.", path.display()))
+}
+
 /// Reads one file of a seal as text.
 pub fn read(anchor: &Path, number: u64, name: &str) -> Result<String, String> {
     let path = anchor.join("seals").join(number.to_string()).join(name);

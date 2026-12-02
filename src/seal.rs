@@ -1,7 +1,17 @@
 //! The seal: the signature of the owner (SPEC.md, "Words" and decisions 3 and 4).
-//! The key is an Ed25519 SSH key. zerotrust reads the public key in its own code.
+//! The key is an Ed25519 SSH key. `ssh-keygen` makes the signature. zerotrust reads the
+//! public key and does the signature check in its own code.
 
-use sha2::{Digest, Sha256};
+use ed25519_compact::{PublicKey, Signature};
+use sha2::{Digest, Sha256, Sha512};
+
+/// The namespace of the signature. A signature that the owner made for a different purpose
+/// has a different namespace, and it is not a seal.
+const NAMESPACE: &[u8] = b"zerotrust-seal";
+
+/// The two marks of a seal file, as `ssh-keygen` writes them.
+const BEGIN: &str = "-----BEGIN SSH SIGNATURE-----\n";
+const END: &str = "-----END SSH SIGNATURE-----\n";
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -64,4 +74,74 @@ pub fn key_line(blob: &[u8]) -> String {
 /// Gives the fingerprint of a key in the form that `ssh-keygen -l` shows (SPEC.md, decision 4).
 pub fn fingerprint(blob: &[u8]) -> String {
     format!("SHA256:{}", encode(&Sha256::digest(blob)))
+}
+
+/// Gives the SHA-256 of bytes as 64 hex characters.
+pub fn sha256(bytes: &[u8]) -> String {
+    let mut hex = String::new();
+    for byte in Sha256::digest(bytes) {
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    hex
+}
+
+/// Gives the text that the owner signs for one seal. The number is in the text. Thus an agent
+/// cannot give an old seal a new number. The hash of the seal before it is in the text. Thus
+/// a change of an old seal is found. The text is not a file: `verify` makes it again.
+pub fn text(number: u64, policy: &str, manifest: &str, before: Option<&str>) -> String {
+    let hash = |text: &str| sha256(text.as_bytes());
+    let (policy, manifest) = (hash(policy), hash(manifest));
+    let before = before.map_or("none".to_string(), hash);
+    format!(
+        "zerotrust seal 1\nnumber {number}\npolicy {policy}\nmanifest {manifest}\nbefore {before}\n"
+    )
+}
+
+/// Adds bytes as one string of SSH: the length in 4 bytes, and then the bytes.
+fn put(to: &mut Vec<u8>, bytes: &[u8]) {
+    to.extend((bytes.len() as u32).to_be_bytes());
+    to.extend(bytes);
+}
+
+/// Says if a seal file is the signature of this key for this text. The key is the key of the
+/// anchor. zerotrust does not use the key that is in the seal (SPEC.md, decision 4).
+pub fn is_good(seal: &str, key: &[u8], text: &str) -> bool {
+    // A seal has one form: these bytes, and then the 64 bytes of the signature. zerotrust
+    // makes these bytes from the key of the anchor and compares. It reads no field of the seal.
+    let mut start = b"SSHSIG\0\0\0\x01".to_vec();
+    put(&mut start, key);
+    put(&mut start, NAMESPACE);
+    put(&mut start, b"");
+    put(&mut start, b"sha512");
+    start.extend(b"\0\0\0\x53\0\0\0\x0bssh-ed25519\0\0\0\x40");
+    // `ssh-keygen` does not sign the text. It signs these bytes, with the hash of the text.
+    let mut signed = b"SSHSIG".to_vec();
+    put(&mut signed, NAMESPACE);
+    put(&mut signed, b"");
+    put(&mut signed, b"sha512");
+    put(&mut signed, &Sha512::digest(text));
+    let check = || {
+        let bytes = bytes_of(seal)?;
+        let signature = Signature::from_slice(bytes.strip_prefix(start.as_slice())?).ok()?;
+        let key = PublicKey::from_slice(key.strip_prefix(KEY_START)?).ok()?;
+        key.verify(&signed, &signature).ok()
+    };
+    check().is_some()
+}
+
+/// Gives the bytes of a seal file. Gives `None` if the file is not in the one form that
+/// `ssh-keygen` writes: the two marks, and lines of 70 signs of base64 with padding.
+fn bytes_of(seal: &str) -> Option<Vec<u8>> {
+    let body = seal.strip_prefix(BEGIN)?.strip_suffix(END)?;
+    let bytes = decode(&body.replace('\n', ""))?;
+    let mut base64 = encode(&bytes);
+    base64.push_str(&"=".repeat((4 - base64.len() % 4) % 4));
+    let mut lines = String::new();
+    for (index, sign) in base64.chars().enumerate() {
+        lines.push(sign);
+        if index % 70 == 69 || index + 1 == base64.len() {
+            lines.push('\n');
+        }
+    }
+    (lines == body).then_some(bytes)
 }

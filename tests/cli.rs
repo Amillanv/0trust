@@ -68,8 +68,12 @@ fn run_with_variable(dir: &Path, args: &[&str], anchor: Option<&Path>) -> (i32, 
 const IRIS_HASH: &str = "6f608b71a7317216319b4d27b4d9bc84e6abd734eda7872b71a458569e2656c0";
 const IRIS_POLICY: &str = "version: 1\nprotected:\n  data/: immutable\n";
 
-/// Makes a project that protects the folder `data/` with the Iris file, and an empty anchor
-/// next to the project. Gives the project and the anchor.
+/// The namespace of a seal. The tests write it again here: they do not read it from the program.
+const NAMESPACE: &str = "zerotrust-seal";
+
+/// Makes a project that protects the folder `data/` with the Iris file, and an anchor next
+/// to the project. The anchor has no seal. It has the public key of the owner, in the form
+/// that `init` writes. Gives the project and the anchor.
 fn iris_project(name: &str) -> (PathBuf, PathBuf) {
     let root = folder(name);
     let (project, anchor) = (root.join("project"), root.join("anchor"));
@@ -77,12 +81,70 @@ fn iris_project(name: &str) -> (PathBuf, PathBuf) {
     fs::create_dir(&anchor).unwrap();
     fs::copy("tests/data/iris.data", project.join("data/iris.data")).unwrap();
     fs::write(project.join("zerotrust.yaml"), IRIS_POLICY).unwrap();
+    let public = make_key(&root, "owner", "ed25519").with_extension("pub");
+    let public = fs::read_to_string(public).unwrap();
+    let fields: Vec<&str> = public.split(' ').collect();
+    fs::write(
+        anchor.join("key.pub"),
+        format!("{} {}\n", fields[0], fields[1]),
+    )
+    .unwrap();
     (project, anchor)
 }
 
-/// Runs `seal` with the anchor as a flag.
+/// Gives the private key of the owner for an anchor of `iris_project`.
+fn owner_key(anchor: &Path) -> PathBuf {
+    anchor.with_file_name("owner")
+}
+
+/// Gives the SHA-256 of a file from `shasum`, a different program.
+fn sha256_of(file: &Path) -> String {
+    let output = Command::new("shasum")
+        .args(["-a", "256"])
+        .arg(file)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap()[..64].to_string()
+}
+
+/// Makes the file `seal` of one seal by hand, with the real `ssh-keygen`. The test writes the
+/// text that the owner signs. Thus it is a second opinion on that text and on the signature.
+fn sign_by_hand(anchor: &Path, number: u64, key: &Path, namespace: &str) {
+    let seals = anchor.join("seals");
+    let folder = seals.join(number.to_string());
+    let before = match number {
+        1 => "none".to_string(),
+        _ => sha256_of(&seals.join(format!("{}/seal", number - 1))),
+    };
+    let text = format!(
+        "zerotrust seal 1\nnumber {number}\npolicy {}\nmanifest {}\nbefore {before}\n",
+        sha256_of(&folder.join("policy")),
+        sha256_of(&folder.join("manifest"))
+    );
+    let file = anchor.with_file_name("text");
+    fs::write(&file, text).unwrap();
+    let _ = fs::remove_file(file.with_extension("sig"));
+    let signed = Command::new("ssh-keygen")
+        .args(["-Y", "sign", "-n", namespace, "-f"])
+        .arg(key)
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(signed.status.success(), "{signed:?}");
+    fs::rename(file.with_extension("sig"), folder.join("seal")).unwrap();
+}
+
+/// Runs `seal` with the anchor as a flag. `seal` does not sign yet. Thus the test signs the
+/// new seal by hand, with the key of the owner.
 fn seal(project: &Path, anchor: &Path) -> (i32, String) {
-    run(project, &["seal", "--anchor", anchor.to_str().unwrap()])
+    let result = run(project, &["seal", "--anchor", anchor.to_str().unwrap()]);
+    let count = fs::read_dir(anchor.join("seals")).map_or(0, |entries| entries.count());
+    let newest = anchor.join(format!("seals/{count}"));
+    if newest.join("manifest").exists() && !newest.join("seal").exists() {
+        sign_by_hand(anchor, count as u64, &owner_key(anchor), NAMESPACE);
+    }
+    result
 }
 
 /// Runs `verify` with the anchor as a flag.
@@ -157,9 +219,10 @@ fn verify_gives_each_difference_in_byte_order_of_the_path() {
     assert_eq!(output, expected);
 }
 
-/// Item 2 has no signature. Thus `verify` cannot give PASS: no difference is an ERROR.
+/// No seal, or a seal with no signature, is an ERROR and never a pass, also when the data has
+/// no difference.
 #[test]
-fn no_difference_is_an_error_and_never_a_pass() {
+fn a_seal_with_no_signature_is_an_error_and_never_a_pass() {
     let (project, anchor) = iris_project("verify_no_seal");
     let (status, output) = verify(&project, &anchor);
     assert_eq!(status, 2);
@@ -167,14 +230,27 @@ fn no_difference_is_an_error_and_never_a_pass() {
         output.starts_with("ERROR ") && output.contains("no seal"),
         "{output}"
     );
-    seal(&project, &anchor);
+    // This `seal` is the program only. The test does not sign.
+    run(&project, &["seal", "--anchor", anchor.to_str().unwrap()]);
+    assert!(anchor.join("seals/1/manifest").is_file() && !anchor.join("seals/1/seal").exists());
     let (status, output) = verify(&project, &anchor);
     assert_eq!(status, 2);
     assert!(
-        output.starts_with("ERROR ") && output.contains("no signature"),
+        output.starts_with("ERROR ") && output.contains("not complete"),
         "{output}"
     );
     assert!(!output.contains("PASS"), "{output}");
+}
+
+/// The first test of the good verdict: one line, with the number of the seal and the
+/// fingerprint that the real `ssh-keygen -l` shows for the key of the owner.
+#[test]
+fn verify_gives_pass_for_a_seal_of_the_owner() {
+    let (project, anchor) = sealed_iris_project("verify_pass");
+    let fingerprint = real_fingerprint(&owner_key(&anchor).with_extension("pub"));
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(output, format!("PASS seal 1 {fingerprint}\n"));
+    assert_eq!(status, 0);
 }
 
 #[test]
@@ -216,11 +292,8 @@ fn verify_uses_the_newest_seal() {
     assert!(anchor.join("seals/1").is_dir() && anchor.join("seals/2").is_dir());
     // The project is in the state of seal 2: no difference. The line names seal 2.
     let (status, output) = verify(&project, &anchor);
-    assert_eq!(status, 2);
-    assert!(
-        output.contains("seal 2") && output.contains("no signature"),
-        "{output}"
-    );
+    assert!(output.starts_with("PASS seal 2 SHA256:"), "{output}");
+    assert_eq!(status, 0);
     // The data of seal 1 comes back. It is not the newest seal: FAIL.
     fs::copy("tests/data/iris.data", project.join("data/iris.data")).unwrap();
     let (status, output) = verify(&project, &anchor);
@@ -687,6 +760,8 @@ fn a_seal_that_is_not_complete_or_not_in_the_known_form_gives_error() {
     let manifest = anchor.join("seals/1/manifest");
     let text = fs::read_to_string(&manifest).unwrap();
     fs::write(&manifest, text.replace("manifest 1", "manifest 2")).unwrap();
+    // The signature is for this manifest. If not, `verify` stops at the signature.
+    sign_by_hand(&anchor, 1, &owner_key(&anchor), NAMESPACE);
     let (status, output) = verify(&project, &anchor);
     assert_eq!(status, 2);
     assert!(
@@ -771,6 +846,16 @@ fn a_link_in_the_anchor_gives_error() {
         output.starts_with("ERROR ") && output.contains("symbolic link"),
         "{output}"
     );
+    // The key of the anchor is a link to a file of the project with the same bytes.
+    let (project, anchor) = sealed_iris_project("anchor_link_to_a_key");
+    fs::rename(anchor.join("key.pub"), project.join("key.pub")).unwrap();
+    symlink(project.join("key.pub"), anchor.join("key.pub")).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("symbolic link"),
+        "{output}"
+    );
     // The folder `seals` is a link to a folder of the project.
     let (project, anchor) = sealed_iris_project("anchor_link_to_a_folder");
     fs::rename(anchor.join("seals"), project.join("seals")).unwrap();
@@ -808,6 +893,8 @@ fn a_sealed_manifest_in_a_different_form_gives_error() {
     for (name, text) in cases {
         let (project, anchor) = sealed_iris_project(&format!("manifest_{name}"));
         fs::write(anchor.join("seals/1/manifest"), text).unwrap();
+        // The signature is for this manifest. If not, `verify` stops at the signature.
+        sign_by_hand(&anchor, 1, &owner_key(&anchor), NAMESPACE);
         let (status, output) = verify(&project, &anchor);
         assert_eq!(status, 2, "{name}: {output}");
         assert!(
@@ -964,6 +1051,7 @@ fn make_key(dir: &Path, name: &str, kind: &str) -> PathBuf {
     let made = Command::new("ssh-keygen")
         .args(["-q", "-t", kind, "-N", "", "-C", "owner@computer", "-f"])
         .arg(&path)
+        .stdin(Stdio::null())
         .status()
         .unwrap();
     assert!(made.success());
@@ -983,6 +1071,13 @@ fn real_fingerprint(file: &Path) -> String {
     text.split(' ').nth(1).unwrap().to_string()
 }
 
+/// Makes an anchor with no key, next to the anchor of `iris_project`.
+fn anchor_with_no_key(anchor: &Path) -> PathBuf {
+    let path = anchor.with_file_name("anchor_with_no_key");
+    fs::create_dir(&path).unwrap();
+    path
+}
+
 /// Runs `init` for the anchor, with the anchor and the key file as flags.
 fn init_key(project: &Path, anchor: &Path, key: &Path) -> (i32, String) {
     let (anchor, key) = (anchor.to_str().unwrap(), key.to_str().unwrap());
@@ -992,6 +1087,7 @@ fn init_key(project: &Path, anchor: &Path, key: &Path) -> (i32, String) {
 #[test]
 fn init_puts_the_public_key_into_the_anchor_and_shows_its_fingerprint() {
     let (project, anchor) = iris_project("init_key");
+    let anchor = anchor_with_no_key(&anchor);
     let public = make_key(&anchor.with_file_name("."), "key", "ed25519").with_extension("pub");
     let (status, output) = init_key(&project, &anchor, &public);
     assert_eq!(status, 0, "{output}");
@@ -1024,6 +1120,7 @@ fn init_puts_the_public_key_into_the_anchor_and_shows_its_fingerprint() {
 #[test]
 fn init_does_not_replace_the_key_of_the_anchor() {
     let (project, anchor) = iris_project("init_key_two_times");
+    let anchor = anchor_with_no_key(&anchor);
     let root = anchor.with_file_name(".");
     let first = make_key(&root, "first", "ed25519").with_extension("pub");
     let second = make_key(&root, "second", "ed25519").with_extension("pub");
@@ -1038,6 +1135,7 @@ fn init_does_not_replace_the_key_of_the_anchor() {
 #[test]
 fn init_gives_error_for_a_file_that_is_not_one_ed25519_public_key() {
     let (project, anchor) = iris_project("init_key_bad");
+    let anchor = anchor_with_no_key(&anchor);
     let root = anchor.with_file_name(".");
     let private = make_key(&root, "key", "ed25519");
     let good = fs::read_to_string(private.with_extension("pub")).unwrap();
@@ -1081,6 +1179,7 @@ fn init_gives_error_for_a_file_that_is_not_one_ed25519_public_key() {
 #[test]
 fn init_for_the_anchor_reads_its_flags_in_each_order() {
     let (project, anchor) = iris_project("init_key_flags");
+    let anchor = anchor_with_no_key(&anchor);
     let public = make_key(&anchor.with_file_name("."), "key", "ed25519").with_extension("pub");
     let (anchor_text, key) = (anchor.to_str().unwrap(), public.to_str().unwrap());
     let (status, output) = run(&project, &["init", "--anchor", anchor_text]);
@@ -1099,4 +1198,157 @@ fn init_for_the_anchor_reads_its_flags_in_each_order() {
     let (status, output) = run(&project, &["init", "--key", key, "--anchor", "data"]);
     assert_eq!(status, 2);
     assert!(output.contains("inside the project"), "{output}");
+}
+
+/// The line of `verify` for a seal that is not the signature of the owner for that seal.
+fn bad_seal(number: u64) -> (i32, String) {
+    let line = format!("FAIL seal {number}: the signature is not good for the key of the anchor\n");
+    (1, line)
+}
+
+/// One changed byte in a file of the anchor is never a pass: each byte of the key, and each
+/// byte of the three files of the seal.
+#[test]
+fn one_changed_byte_in_the_anchor_is_never_a_pass() {
+    let (project, anchor) = sealed_iris_project("anchor_one_byte");
+    assert_eq!(verify(&project, &anchor).0, 0);
+    for name in [
+        "key.pub",
+        "seals/1/policy",
+        "seals/1/manifest",
+        "seals/1/seal",
+    ] {
+        let file = anchor.join(name);
+        let good = fs::read(&file).unwrap();
+        for index in 0..good.len() {
+            let mut bytes = good.clone();
+            bytes[index] ^= 1;
+            fs::write(&file, bytes).unwrap();
+            let result = verify(&project, &anchor);
+            if name == "key.pub" {
+                // A key file in a different form is an ERROR. A different key is a FAIL.
+                let (status, output) = result;
+                assert!(status == 1 || status == 2, "{name}, byte {index}: {output}");
+                assert!(!output.contains("PASS"), "{name}, byte {index}: {output}");
+            } else {
+                assert_eq!(result, bad_seal(1), "{name}, byte {index}");
+            }
+        }
+        fs::write(&file, good).unwrap();
+    }
+    assert_eq!(verify(&project, &anchor).0, 0);
+}
+
+/// A seal that is not the signature of the owner for this seal gives one FAIL line. `verify`
+/// does not compare the data then: it does not trust that manifest.
+#[test]
+fn a_seal_that_is_not_the_signature_of_the_owner_for_this_seal_gives_fail() {
+    // A different namespace: the owner made that signature for a different purpose.
+    let (project, anchor) = sealed_iris_project("seal_namespace");
+    sign_by_hand(&anchor, 1, &owner_key(&anchor), "file");
+    assert_eq!(verify(&project, &anchor), bad_seal(1));
+    // A second key. That key is inside the seal, and the signature is good for that key.
+    // The data changed also, and there is no line for the data.
+    let (project, anchor) = sealed_iris_project("seal_second_key");
+    let second = make_key(&anchor.with_file_name("."), "second", "ed25519");
+    sign_by_hand(&anchor, 1, &second, NAMESPACE);
+    fs::copy("tests/data/bezdekIris.data", project.join("data/iris.data")).unwrap();
+    assert_eq!(verify(&project, &anchor), bad_seal(1));
+    // More bytes after the signature, and a seal file in a different form.
+    let (project, anchor) = sealed_iris_project("seal_more_bytes");
+    let file = anchor.join("seals/1/seal");
+    let good = fs::read_to_string(&file).unwrap();
+    // The seal has 184 bytes. Thus the last group of base64 has one byte and `==`. With `AA`
+    // in the place of `==`, the seal has two more bytes.
+    assert!(good.contains("==\n-----END"), "{good}");
+    let cases = [
+        good.replace("==\n-----END", "AA\n-----END"),
+        format!("{good}more\n"),
+        good.replace('\n', "\r\n"),
+        good.replacen('\n', "\n\n", 1),
+        good.trim_end().to_string(),
+    ];
+    for changed in cases {
+        fs::write(&file, &changed).unwrap();
+        assert_eq!(verify(&project, &anchor), bad_seal(1), "{changed}");
+    }
+    // An old seal with a new number: an agent makes a copy of seal 1 as seal 2.
+    let (project, anchor) = sealed_iris_project("seal_new_number");
+    fs::create_dir(anchor.join("seals/2")).unwrap();
+    for name in ["policy", "manifest", "seal"] {
+        let (old, new) = (format!("seals/1/{name}"), format!("seals/2/{name}"));
+        fs::copy(anchor.join(old), anchor.join(new)).unwrap();
+    }
+    assert_eq!(verify(&project, &anchor), bad_seal(2));
+    // A change in the seal before: the text of seal 2 has the hash of the file of seal 1.
+    let (project, anchor) = sealed_iris_project("seal_before");
+    seal(&project, &anchor);
+    assert_eq!(verify(&project, &anchor).0, 0);
+    let before = anchor.join("seals/1/seal");
+    let mut bytes = fs::read(&before).unwrap();
+    bytes[100] ^= 1;
+    fs::write(&before, bytes).unwrap();
+    assert_eq!(verify(&project, &anchor), bad_seal(2));
+}
+
+/// The two tests of the owner for an old seal.
+#[test]
+fn an_old_seal_gives_fail_and_an_old_seal_in_the_project_changes_nothing() {
+    // Seal A. Then the data and the policy change, and the owner makes seal B.
+    let (project, anchor) = sealed_iris_project("old_seal");
+    let policy_b = format!("{IRIS_POLICY}# The policy of seal B.\n");
+    let state = |data: &str, policy: &str| {
+        fs::copy(data, project.join("data/iris.data")).unwrap();
+        fs::write(project.join("zerotrust.yaml"), policy).unwrap();
+    };
+    state("tests/data/bezdekIris.data", &policy_b);
+    seal(&project, &anchor);
+    assert_eq!(verify(&project, &anchor).0, 0);
+    // An agent puts back all of A. Seal A is good, but it is not the newest seal.
+    state("tests/data/iris.data", IRIS_POLICY);
+    let lines = "FAIL zerotrust.yaml: the policy changed\nFAIL data/iris.data: changed\n";
+    assert_eq!(verify(&project, &anchor), (1, lines.to_string()));
+    // The project is in state B, and the files of seal A and its key are in the project.
+    // `verify` does not use a key, a seal, or a manifest from the project.
+    state("tests/data/bezdekIris.data", &policy_b);
+    for name in [
+        "seals/1/policy",
+        "seals/1/manifest",
+        "seals/1/seal",
+        "key.pub",
+    ] {
+        let copy = project.join(Path::new(name).file_name().unwrap());
+        fs::copy(anchor.join(name), copy).unwrap();
+    }
+    let (status, output) = verify(&project, &anchor);
+    assert!(output.starts_with("PASS seal 2 SHA256:"), "{output}");
+    assert_eq!(status, 0);
+}
+
+#[test]
+fn an_anchor_with_no_key_or_with_a_key_file_in_a_different_form_gives_error() {
+    let (project, anchor) = sealed_iris_project("anchor_key");
+    let file = anchor.join("key.pub");
+    let good = fs::read_to_string(&file).unwrap();
+    fs::remove_file(&file).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("has no key"),
+        "{output}"
+    );
+    // The same key with a comment is not the file that `init` writes.
+    fs::write(&file, good.replace('\n', " owner@computer\n")).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("not a key that `init` wrote"),
+        "{output}"
+    );
+    // The key of a different owner, in the good form: the seal is not a signature of that key.
+    let second = make_key(&anchor.with_file_name("."), "second", "ed25519").with_extension("pub");
+    let second = fs::read_to_string(second).unwrap();
+    let fields: Vec<&str> = second.split(' ').collect();
+    fs::write(&file, format!("{} {}\n", fields[0], fields[1])).unwrap();
+    assert_eq!(verify(&project, &anchor), bad_seal(1));
 }

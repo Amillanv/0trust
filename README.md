@@ -12,7 +12,9 @@ zerotrust is an attempt to build a framework that separates those responsibiliti
 
 ## Status
 
-Stage 0. The program does not verify data yet. Do not use it to protect data.
+Stage 1, not complete. `init`, `seal`, and `verify` exist. `verify` finds a file that changed,
+a file that is absent, and a new file, and it gives `FAIL`. It cannot give `PASS`: the signature
+of a seal is not built yet. Do not use it to protect data.
 
 [SPEC.md](SPEC.md) gives the purpose, the principles, the stages, and the limits.
 
@@ -133,6 +135,13 @@ its own branch. Thus give each repository secret a small spend limit.
 ## Contribute
 
 Read [CLAUDE.md](CLAUDE.md). The rules are the same for a person and for an agent.
+
+## Test data
+
+The two files in `tests/data/` are copies of the Iris data set from the UCI Machine Learning
+Repository, with no change. Their license is CC BY 4.0, not the license of the code.
+
+Fisher, R. (1936). Iris [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C56C76
 
 ## License
 

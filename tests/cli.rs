@@ -1,13 +1,261 @@
 //! Tests of the command line. They run the real program.
 
-use std::process::Command;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
+/// Runs the real program in the folder of the tests, with no anchor. Gives the exit status.
 fn status(args: &[&str]) -> i32 {
-    let output = Command::new(env!("CARGO_BIN_EXE_zerotrust"))
-        .args(args)
-        .output()
-        .unwrap();
-    output.status.code().unwrap()
+    let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
+    command.args(args).env_remove("ZEROTRUST_ANCHOR");
+    finish(command).0
+}
+
+/// Runs a command to its end. Gives the exit status and the standard output. Each test runs
+/// the program through this function.
+/// A program that does not end fails the test. It does not stop the tests.
+fn finish(mut command: Command) -> (i32, String) {
+    command.stdin(Stdio::null()).stdout(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    // A thread reads the output while the program runs: a full pipe stops a program.
+    let mut pipe = child.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        pipe.read_to_string(&mut text).unwrap();
+        text
+    });
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            child.kill().unwrap();
+            panic!("the program did not end: {command:?}");
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    (status.code().unwrap(), reader.join().unwrap())
+}
+
+/// Makes an empty folder for one test. Each test gives a different name.
+fn folder(name: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&path);
+    fs::create_dir_all(&path).unwrap();
+    // The real path: the path to an anchor must have no symbolic link.
+    fs::canonicalize(path).unwrap()
+}
+
+/// Runs the real program in `dir`. Gives the exit status and the standard output.
+fn run(dir: &Path, args: &[&str]) -> (i32, String) {
+    run_with_variable(dir, args, None)
+}
+
+/// As `run`, and the variable ZEROTRUST_ANCHOR has this value, or is not set.
+fn run_with_variable(dir: &Path, args: &[&str], anchor: Option<&Path>) -> (i32, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
+    command.args(args).current_dir(dir);
+    match anchor {
+        Some(path) => command.env("ZEROTRUST_ANCHOR", path),
+        None => command.env_remove("ZEROTRUST_ANCHOR"),
+    };
+    finish(command)
+}
+
+const IRIS_HASH: &str = "6f608b71a7317216319b4d27b4d9bc84e6abd734eda7872b71a458569e2656c0";
+const IRIS_POLICY: &str = "version: 1\nprotected:\n  data/: immutable\n";
+
+/// Makes a project that protects the folder `data/` with the Iris file, and an empty anchor
+/// next to the project. Gives the project and the anchor.
+fn iris_project(name: &str) -> (PathBuf, PathBuf) {
+    let root = folder(name);
+    let (project, anchor) = (root.join("project"), root.join("anchor"));
+    fs::create_dir_all(project.join("data")).unwrap();
+    fs::create_dir(&anchor).unwrap();
+    fs::copy("tests/data/iris.data", project.join("data/iris.data")).unwrap();
+    fs::write(project.join("zerotrust.yaml"), IRIS_POLICY).unwrap();
+    (project, anchor)
+}
+
+/// Runs `seal` with the anchor as a flag.
+fn seal(project: &Path, anchor: &Path) -> (i32, String) {
+    run(project, &["seal", "--anchor", anchor.to_str().unwrap()])
+}
+
+/// Runs `verify` with the anchor as a flag.
+fn verify(project: &Path, anchor: &Path) -> (i32, String) {
+    run(project, &["verify", "--anchor", anchor.to_str().unwrap()])
+}
+
+/// Makes the Iris project and seals it one time.
+fn sealed_iris_project(name: &str) -> (PathBuf, PathBuf) {
+    let (project, anchor) = iris_project(name);
+    seal(&project, &anchor);
+    (project, anchor)
+}
+
+#[test]
+fn verify_gives_fail_for_the_second_iris_copy_and_names_the_file() {
+    let (project, anchor) = sealed_iris_project("verify_iris");
+    // The second copy has the same size. It differs in lines 35 and 38.
+    fs::copy("tests/data/bezdekIris.data", project.join("data/iris.data")).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 1);
+    assert_eq!(output, "FAIL data/iris.data: changed\n");
+}
+
+#[test]
+fn one_changed_bit_gives_fail() {
+    let (project, anchor) = sealed_iris_project("verify_one_bit");
+    let file = project.join("data/iris.data");
+    let mut bytes = fs::read(&file).unwrap();
+    bytes[2000] ^= 1;
+    fs::write(&file, bytes).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 1);
+    assert_eq!(output, "FAIL data/iris.data: changed\n");
+}
+
+#[test]
+fn a_deleted_file_gives_fail() {
+    let (project, anchor) = sealed_iris_project("verify_deleted");
+    fs::remove_file(project.join("data/iris.data")).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 1);
+    assert_eq!(output, "FAIL data/iris.data: absent\n");
+    // The protected folder is absent also.
+    fs::remove_dir(project.join("data")).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 1);
+    assert_eq!(output, "FAIL data/iris.data: absent\n");
+}
+
+#[test]
+fn a_new_file_in_a_protected_folder_gives_fail() {
+    let (project, anchor) = sealed_iris_project("verify_new_file");
+    fs::write(project.join("data/new.csv"), "").unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 1);
+    assert_eq!(output, "FAIL data/new.csv: new file\n");
+}
+
+#[test]
+fn verify_gives_each_difference_in_byte_order_of_the_path() {
+    let (project, anchor) = iris_project("verify_order");
+    fs::write(project.join("data/a.csv"), "a").unwrap();
+    fs::write(project.join("data/z.csv"), "z").unwrap();
+    seal(&project, &anchor);
+    fs::write(project.join("data/z.csv"), "changed").unwrap();
+    fs::remove_file(project.join("data/a.csv")).unwrap();
+    fs::write(project.join("data/b.csv"), "new").unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 1);
+    let expected = "FAIL data/a.csv: absent\nFAIL data/b.csv: new file\nFAIL data/z.csv: changed\n";
+    assert_eq!(output, expected);
+}
+
+/// Item 2 has no signature. Thus `verify` cannot give PASS: no difference is an ERROR.
+#[test]
+fn no_difference_is_an_error_and_never_a_pass() {
+    let (project, anchor) = iris_project("verify_no_seal");
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("no seal"),
+        "{output}"
+    );
+    seal(&project, &anchor);
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("no signature"),
+        "{output}"
+    );
+    assert!(!output.contains("PASS"), "{output}");
+}
+
+#[test]
+fn a_changed_policy_gives_fail_and_the_line_names_the_policy() {
+    let (project, anchor) = sealed_iris_project("verify_policy");
+    let policy = project.join("zerotrust.yaml");
+    fs::write(&policy, format!("{IRIS_POLICY}# One more line.\n")).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 1);
+    assert_eq!(output, "FAIL zerotrust.yaml: the policy changed\n");
+    // An agent takes the data out of the policy and changes the data. The sealed policy
+    // decides which files `verify` examines. Thus the change of the data is found.
+    fs::write(
+        &policy,
+        "version: 1\nprotected:\n  zerotrust.yaml: immutable\n",
+    )
+    .unwrap();
+    fs::copy("tests/data/bezdekIris.data", project.join("data/iris.data")).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 1);
+    assert_eq!(
+        output,
+        "FAIL zerotrust.yaml: the policy changed\nFAIL data/iris.data: changed\n"
+    );
+    fs::remove_file(&policy).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 1);
+    assert_eq!(
+        output,
+        "FAIL zerotrust.yaml: absent\nFAIL data/iris.data: changed\n"
+    );
+}
+
+#[test]
+fn verify_uses_the_newest_seal() {
+    let (project, anchor) = sealed_iris_project("verify_two_seals");
+    fs::copy("tests/data/bezdekIris.data", project.join("data/iris.data")).unwrap();
+    seal(&project, &anchor);
+    assert!(anchor.join("seals/1").is_dir() && anchor.join("seals/2").is_dir());
+    // The project is in the state of seal 2: no difference. The line names seal 2.
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.contains("seal 2") && output.contains("no signature"),
+        "{output}"
+    );
+    // The data of seal 1 comes back. It is not the newest seal: FAIL.
+    fs::copy("tests/data/iris.data", project.join("data/iris.data")).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 1);
+    assert_eq!(output, "FAIL data/iris.data: changed\n");
+}
+
+/// A check that cannot finish is an ERROR, also when a difference was found before.
+#[cfg(unix)]
+#[test]
+fn a_fail_and_an_error_together_give_error() {
+    let (project, anchor) = sealed_iris_project("verify_fail_and_error");
+    std::os::unix::fs::symlink("iris.data", project.join("data/link")).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("symbolic link"),
+        "{output}"
+    );
+    fs::write(project.join("zerotrust.yaml"), "a different policy").unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 2);
+    let (first, second) = output.split_once('\n').unwrap();
+    assert_eq!(first, "FAIL zerotrust.yaml: the policy changed");
+    assert!(
+        second.starts_with("ERROR ") && second.contains("symbolic link"),
+        "{output}"
+    );
+}
+
+/// Runs `seal` in a new project that has only a policy with this text.
+fn seal_policy(name: &str, text: &str) -> (i32, String) {
+    let project = folder(name);
+    fs::write(project.join("zerotrust.yaml"), text).unwrap();
+    run(&project, &["seal"])
 }
 
 #[test]
@@ -16,10 +264,695 @@ fn version_passes() {
 }
 
 /// A command that did not do a check must not give status 0 (SPEC.md, principle 2).
+/// `init` is not in this list: it is built, and it has tests of its own below.
 #[test]
 fn no_check_is_never_a_pass() {
-    let cases: [&[&str]; 5] = [&[], &["init"], &["seal"], &["verify"], &["unknown"]];
+    let cases: [&[&str]; 4] = [&[], &["seal"], &["verify"], &["unknown"]];
     for args in cases {
         assert_eq!(status(args), 2, "arguments: {args:?}");
     }
+}
+
+#[test]
+fn init_writes_a_policy_that_protects_nothing() {
+    let project = folder("init_writes");
+    let (status, _) = run(&project, &["init"]);
+    assert_eq!(status, 0);
+    let text = fs::read_to_string(project.join("zerotrust.yaml")).unwrap();
+    assert!(text.contains("\nversion: 1\nprotected:\n"), "{text}");
+    // The new policy names no path. Thus `seal` must stop and must say why.
+    let (status, output) = run(&project, &["seal"]);
+    assert_eq!(status, 2);
+    assert!(output.contains("protects nothing"), "{output}");
+}
+
+#[test]
+fn init_does_not_replace_a_policy() {
+    let project = folder("init_keeps");
+    let policy = project.join("zerotrust.yaml");
+    fs::write(&policy, "the policy of the owner").unwrap();
+    let (status, output) = run(&project, &["init"]);
+    assert_eq!(status, 2);
+    assert!(output.starts_with("ERROR "), "{output}");
+    assert_eq!(
+        fs::read_to_string(&policy).unwrap(),
+        "the policy of the owner"
+    );
+}
+
+#[test]
+fn seal_reads_a_good_policy_and_then_needs_an_anchor() {
+    let text = "# A comment.\nversion: 1\nprotected:\n  data/iris.data: immutable\n\n  evaluation/: immutable\n";
+    let (status, output) = seal_policy("policy_good", text);
+    assert_eq!(status, 2);
+    // The line is about the anchor. Thus the policy was good.
+    assert!(output.starts_with("ERROR no anchor"), "{output}");
+}
+
+#[test]
+fn seal_stops_when_the_anchor_is_not_a_folder_outside_the_project() {
+    let (project, anchor) = iris_project("anchor_bad");
+    let (status, output) = seal(&project, &anchor.join("absent"));
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("anchor"),
+        "{output}"
+    );
+    // The folder above the project has the project in it. An agent can write a part of it.
+    let (status, output) = seal(&project, &project.join(".."));
+    assert_eq!(status, 2);
+    assert!(
+        output.contains("the project is inside the anchor"),
+        "{output}"
+    );
+    assert!(!project.join("../seals").exists() && !project.join("../new").exists());
+    // A variable with no value is not the project folder.
+    let (status, output) = run(&project, &["seal", "--anchor", ""]);
+    assert_eq!(status, 2);
+    assert!(output.contains("is not a folder"), "{output}");
+    let inside = project.join("anchor");
+    fs::create_dir(&inside).unwrap();
+    let (status, output) = seal(&project, &inside);
+    assert_eq!(status, 2);
+    assert!(output.contains("inside the project"), "{output}");
+    assert!(!inside.join("seals").exists() && !anchor.join("seals").exists());
+}
+
+#[test]
+fn seal_writes_the_policy_and_the_manifest_into_the_anchor() {
+    let (project, anchor) = iris_project("seal_writes");
+    let (status, output) = seal(&project, &anchor);
+    // Item 2 has no signature. Thus `seal` cannot finish its work, and it must say so.
+    assert_eq!(status, 2);
+    assert!(
+        output.contains("seal 1") && output.contains("ERROR "),
+        "{output}"
+    );
+    assert!(output.contains("signature"), "{output}");
+    let sealed = anchor.join("seals/1");
+    assert_eq!(
+        fs::read_to_string(sealed.join("policy")).unwrap(),
+        IRIS_POLICY
+    );
+    let expected =
+        format!("zerotrust manifest 1\nblock 1048576\nfile 4551 data/iris.data\n{IRIS_HASH}\n");
+    assert_eq!(
+        fs::read_to_string(sealed.join("manifest")).unwrap(),
+        expected
+    );
+    // The project keeps no manifest and no seal (SPEC.md, decision 4).
+    let mut names: Vec<_> = fs::read_dir(&project)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["data", "zerotrust.yaml"]);
+}
+
+#[test]
+fn the_same_data_gives_the_same_manifest_and_each_seal_gets_the_next_number() {
+    let (project, anchor) = iris_project("seal_two_times");
+    seal(&project, &anchor);
+    let (_, output) = seal(&project, &anchor);
+    assert!(output.contains("seal 2"), "{output}");
+    let first = fs::read(anchor.join("seals/1/manifest")).unwrap();
+    assert_eq!(first, fs::read(anchor.join("seals/2/manifest")).unwrap());
+    // A different folder on the disk gives the same bytes: the manifest has no absolute path.
+    let (project, anchor) = iris_project("seal_in_a_different_place");
+    seal(&project, &anchor);
+    assert_eq!(first, fs::read(anchor.join("seals/1/manifest")).unwrap());
+}
+
+#[test]
+fn the_variable_gives_the_anchor_and_the_flag_wins() {
+    let (project, anchor) = iris_project("anchor_variable");
+    let second = anchor.with_file_name("second_anchor");
+    fs::create_dir(&second).unwrap();
+    run_with_variable(&project, &["seal"], Some(&anchor));
+    assert!(anchor.join("seals/1/manifest").exists());
+    let flag = ["seal", "--anchor", second.to_str().unwrap()];
+    run_with_variable(&project, &flag, Some(&anchor));
+    assert!(second.join("seals/1/manifest").exists());
+    assert!(!anchor.join("seals/2").exists());
+}
+
+#[test]
+fn seal_gives_one_hash_for_each_block_of_each_file() {
+    let (project, anchor) = iris_project("seal_blocks");
+    fs::remove_file(project.join("data/iris.data")).unwrap();
+    // One block of zeros and 5 bytes more: two blocks. The hashes come from `shasum -a 256`.
+    let mut big = vec![0u8; 1 << 20];
+    big.extend_from_slice(b"hello");
+    fs::write(project.join("data/big.bin"), big).unwrap();
+    fs::write(project.join("data/empty"), "").unwrap();
+    // A file in a protected folder can have a name that the policy cannot have.
+    fs::create_dir(project.join("data/sub")).unwrap();
+    fs::write(project.join("data/sub/my file \u{e9}.txt"), "abc").unwrap();
+    seal(&project, &anchor);
+    let expected = "zerotrust manifest 1\nblock 1048576\n\
+        file 1048581 data/big.bin\n\
+        30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58\n\
+        2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\n\
+        file 0 data/empty\n\
+        file 3 data/sub/my file \u{e9}.txt\n\
+        ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n";
+    assert_eq!(
+        fs::read_to_string(anchor.join("seals/1/manifest")).unwrap(),
+        expected
+    );
+}
+
+/// The policy has a good form, but a path does not agree with the disk. `seal` must stop, and
+/// it must write nothing into the anchor.
+#[test]
+fn a_path_of_the_policy_that_does_not_agree_with_the_disk_gives_error() {
+    let cases = [
+        (
+            "no such file",
+            "  examples/iris/data/iris.data: immutable\n",
+            "examples/iris/data",
+        ),
+        ("a folder with no `/`", "  data: immutable\n", "is a folder"),
+        (
+            "a file with `/`",
+            "  data/iris.data/: immutable\n",
+            "is not a folder",
+        ),
+    ];
+    for (case, line, cause) in cases {
+        let (project, anchor) = iris_project("policy_and_disk");
+        let policy = format!("version: 1\nprotected:\n{line}");
+        fs::write(project.join("zerotrust.yaml"), policy).unwrap();
+        let (status, output) = seal(&project, &anchor);
+        assert_eq!(status, 2, "{case}: {output}");
+        assert!(
+            output.starts_with("ERROR ") && output.contains(cause),
+            "{case}: {output}"
+        );
+        assert!(!anchor.join("seals/1").exists(), "{case}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symbolic_link_in_a_protected_path_gives_error() {
+    use std::os::unix::fs::symlink;
+    // A link in a protected folder.
+    let (project, anchor) = iris_project("link_in_a_folder");
+    symlink("iris.data", project.join("data/link")).unwrap();
+    let (status, output) = seal(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.contains("data/link") && output.contains("symbolic link"),
+        "{output}"
+    );
+    // The protected file is a link.
+    let (project, anchor) = iris_project("link_as_a_file");
+    fs::rename(project.join("data"), project.join("real")).unwrap();
+    symlink("real/iris.data", project.join("iris.data")).unwrap();
+    let policy = "version: 1\nprotected:\n  iris.data: immutable\n";
+    fs::write(project.join("zerotrust.yaml"), policy).unwrap();
+    let (status, output) = seal(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(output.contains("symbolic link"), "{output}");
+    // A folder above the protected file is a link.
+    let (project, anchor) = iris_project("link_as_a_folder");
+    fs::rename(project.join("data"), project.join("real")).unwrap();
+    symlink("real", project.join("data")).unwrap();
+    let (status, output) = seal(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(output.contains("symbolic link"), "{output}");
+    assert!(!anchor.join("seals/1").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_name_with_a_control_character_gives_error() {
+    let (project, anchor) = iris_project("name_with_a_new_line");
+    fs::write(project.join("data/two\nlines"), "x").unwrap();
+    let (status, output) = seal(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("control character"),
+        "{output}"
+    );
+}
+
+#[test]
+fn an_anchor_with_a_gap_or_with_an_entry_that_is_not_a_seal_gives_error() {
+    let (project, anchor) = iris_project("anchor_gap");
+    seal(&project, &anchor);
+    fs::create_dir(anchor.join("seals/3")).unwrap();
+    let (status, output) = seal(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("seal 2 is absent"),
+        "{output}"
+    );
+    // A `seal` that fails takes its folder `new` away.
+    assert!(!anchor.join("new").exists());
+    let (project, anchor) = iris_project("anchor_other_entry");
+    fs::create_dir(anchor.join("seals")).unwrap();
+    fs::write(anchor.join("seals/01"), "not a seal").unwrap();
+    let (status, output) = seal(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("is not a seal"),
+        "{output}"
+    );
+    assert!(!anchor.join("seals/1").exists());
+}
+
+#[test]
+fn an_unknown_key_in_the_policy_gives_error() {
+    let text = "version: 1\ncolor: blue\nprotected:\n  data/: immutable\n";
+    let (status, output) = seal_policy("policy_unknown_key", text);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("unknown key"),
+        "{output}"
+    );
+}
+
+#[test]
+fn a_duplicate_key_in_the_policy_gives_error() {
+    let text = "version: 1\nprotected:\n  data/: immutable\nprotected:\n  more/: immutable\n";
+    let (status, output) = seal_policy("policy_duplicate_key", text);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("two times"),
+        "{output}"
+    );
+}
+
+/// Each of these policies is YAML, or looks like YAML, but it is not in the subset.
+/// `seal` must stop with ERROR, and the line must name the cause.
+#[test]
+fn a_policy_that_is_not_in_the_subset_gives_error() {
+    let cases = [
+        (
+            "path_two_times",
+            "  data/: immutable\n  data/: immutable\n",
+            "two times",
+        ),
+        (
+            "path_inside_a_folder",
+            "  data/: immutable\n  data/iris.data: immutable\n",
+            "inside",
+        ),
+        (
+            "alias",
+            "  data/: &rule immutable\n  more/: *rule\n",
+            "unknown rule",
+        ),
+        // A path can have only the permitted characters. Thus no sign of YAML can be in it.
+        ("alias_as_a_path", "  *data: immutable\n", "can have only"),
+        ("quotes", "  \"data/\": immutable\n", "can have only"),
+        (
+            "comment_in_a_path",
+            "  data/a #b: immutable\n",
+            "can have only",
+        ),
+        (
+            "space_before_the_colon",
+            "  data/ : immutable\n",
+            "can have only",
+        ),
+        (
+            "space_in_a_path",
+            "  my data/: immutable\n",
+            "can have only",
+        ),
+        (
+            "letter_that_is_not_ascii",
+            "  caf\u{e9}/: immutable\n",
+            "can have only",
+        ),
+        (
+            "backslash",
+            "  data\\iris.data: immutable\n",
+            "can have only",
+        ),
+        (
+            "starts_with_a_hyphen",
+            "  -data/: immutable\n",
+            "can have only",
+        ),
+        ("list", "  - data/\n", "key: value"),
+        ("rule_of_stage_2", "  data/: append_only\n", "not built"),
+        ("no_rule", "  data/:\n", "unknown rule"),
+        (
+            "leaves_the_project",
+            "  ../secret.csv: immutable\n",
+            "stay in the project",
+        ),
+        ("absolute_path", "  /etc/passwd: immutable\n", "relative"),
+        ("four_spaces", "    data/: immutable\n", "two spaces"),
+        // The word `immutable` has the letters `tab` in it. Thus the cause is `has a tab`.
+        ("tab", "\tdata/: immutable\n", "has a tab"),
+        ("tab_at_the_end", "  data/: immutable\t\n", "has a tab"),
+        (
+            "tab_in_a_comment",
+            "  # A\tcomment.\n  data/: immutable\n",
+            "has a tab",
+        ),
+        (
+            "space_that_is_not_ascii_at_the_end",
+            "  data/: immutable\u{a0}\n",
+            "unknown rule",
+        ),
+        ("nothing", "", "protects nothing"),
+    ];
+    for (name, lines, cause) in cases {
+        let text = format!("version: 1\nprotected:\n{lines}");
+        let (status, output) = seal_policy(&format!("policy_{name}"), &text);
+        assert_eq!(status, 2, "{name}: {output}");
+        assert!(
+            output.starts_with("ERROR ") && output.contains(cause),
+            "{name}: {output}"
+        );
+    }
+    let cases = [
+        ("no_version", "protected:\n  data/: immutable\n", "version"),
+        (
+            "version_2",
+            "version: 2\nprotected:\n  data/: immutable\n",
+            "version: 1",
+        ),
+        (
+            "flow_style",
+            "version: 1\nprotected: {data/: immutable}\n",
+            "alone on its line",
+        ),
+        (
+            "path_with_no_protected",
+            "version: 1\n  data/: immutable\n",
+            "below `protected:`",
+        ),
+    ];
+    for (name, text, cause) in cases {
+        let (status, output) = seal_policy(&format!("policy_{name}"), text);
+        assert_eq!(status, 2, "{name}: {output}");
+        assert!(
+            output.starts_with("ERROR ") && output.contains(cause),
+            "{name}: {output}"
+        );
+    }
+}
+
+#[test]
+fn a_policy_that_is_not_utf8_text_gives_error() {
+    let project = folder("policy_not_utf8");
+    fs::write(project.join("zerotrust.yaml"), [0xff, 0xfe, b'\n']).unwrap();
+    let (status, output) = run(&project, &["seal"]);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("UTF-8"),
+        "{output}"
+    );
+}
+
+/// A seal that `verify` cannot read in full gives ERROR. It does not give a verdict.
+#[test]
+fn a_seal_that_is_not_complete_or_not_in_the_known_form_gives_error() {
+    let (project, anchor) = sealed_iris_project("seal_not_complete");
+    fs::remove_file(anchor.join("seals/1/manifest")).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("not complete"),
+        "{output}"
+    );
+    let (project, anchor) = sealed_iris_project("seal_other_form");
+    let manifest = anchor.join("seals/1/manifest");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, text.replace("manifest 1", "manifest 2")).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("manifest"),
+        "{output}"
+    );
+}
+
+/// zerotrust does not open a thing that is not a file: to open a pipe can stop the program.
+#[cfg(unix)]
+#[test]
+fn a_thing_that_is_not_a_file_or_a_folder_gives_error() {
+    let (project, anchor) = iris_project("pipe_in_a_folder");
+    make_pipe(&project.join("data/pipe"));
+    let (status, output) = seal(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("not a file and not a folder"),
+        "{output}"
+    );
+}
+
+/// Makes a pipe with the program `mkfifo`.
+#[cfg(unix)]
+fn make_pipe(path: &Path) {
+    let made = Command::new("mkfifo").arg(path).status().unwrap();
+    assert!(made.success());
+}
+
+/// An agent can write the policy file. zerotrust does not open a link or a pipe there.
+#[cfg(unix)]
+#[test]
+fn a_policy_that_is_not_a_real_file_gives_error() {
+    use std::os::unix::fs::symlink;
+    // The link goes to a file with the same bytes. `seal` and `verify` must not follow it.
+    let (project, anchor) = iris_project("policy_link_seal");
+    fs::rename(project.join("zerotrust.yaml"), project.join("real.yaml")).unwrap();
+    symlink("real.yaml", project.join("zerotrust.yaml")).unwrap();
+    let (status, output) = seal(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("symbolic link"),
+        "{output}"
+    );
+    assert!(!anchor.join("seals").exists());
+    let (project, anchor) = sealed_iris_project("policy_link_verify");
+    fs::rename(project.join("zerotrust.yaml"), project.join("real.yaml")).unwrap();
+    symlink("real.yaml", project.join("zerotrust.yaml")).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("symbolic link"),
+        "{output}"
+    );
+    // To open a pipe can stop the program.
+    let (project, anchor) = sealed_iris_project("policy_pipe");
+    fs::remove_file(project.join("zerotrust.yaml")).unwrap();
+    make_pipe(&project.join("zerotrust.yaml"));
+    for (status, output) in [seal(&project, &anchor), verify(&project, &anchor)] {
+        assert_eq!(status, 2);
+        assert!(
+            output.starts_with("ERROR ") && output.contains("not a file and not a folder"),
+            "{output}"
+        );
+    }
+    assert!(!anchor.join("seals/2").exists());
+}
+
+/// A link in the anchor can go into the project, and an agent can write the project.
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_anchor_gives_error() {
+    use std::os::unix::fs::symlink;
+    // The manifest of the seal is a link to a file of the project with the same bytes.
+    let (project, anchor) = sealed_iris_project("anchor_link_to_a_file");
+    let manifest = anchor.join("seals/1/manifest");
+    fs::rename(&manifest, project.join("manifest")).unwrap();
+    symlink(project.join("manifest"), &manifest).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("symbolic link"),
+        "{output}"
+    );
+    // The folder `seals` is a link to a folder of the project.
+    let (project, anchor) = sealed_iris_project("anchor_link_to_a_folder");
+    fs::rename(anchor.join("seals"), project.join("seals")).unwrap();
+    symlink(project.join("seals"), anchor.join("seals")).unwrap();
+    for (status, output) in [verify(&project, &anchor), seal(&project, &anchor)] {
+        assert_eq!(status, 2);
+        assert!(
+            output.starts_with("ERROR ") && output.contains("symbolic link"),
+            "{output}"
+        );
+    }
+    assert!(!project.join("seals/2").exists());
+}
+
+/// Only a sealed manifest that is equal to the manifest of the data, byte for byte, means no
+/// difference. A manifest in a different form gives ERROR, not a verdict.
+#[test]
+fn a_sealed_manifest_in_a_different_form_gives_error() {
+    let head = "zerotrust manifest 1\nblock 1048576\n";
+    let record = |hash: &str| format!("file 4551 data/iris.data\n{hash}\n");
+    let (zeros, ones) = ("0".repeat(64), "1".repeat(64));
+    let cases = [
+        // Two records for one path. The second record is the record of the data.
+        (
+            "two_records",
+            format!("{head}{}{}", record(&zeros), record(IRIS_HASH)),
+        ),
+        // Two records for one path. No record is the record of the data.
+        (
+            "two_wrong_records",
+            format!("{head}{}{}", record(&zeros), record(&ones)),
+        ),
+        ("line_at_the_end", format!("{head}{}\n", record(IRIS_HASH))),
+    ];
+    for (name, text) in cases {
+        let (project, anchor) = sealed_iris_project(&format!("manifest_{name}"));
+        fs::write(anchor.join("seals/1/manifest"), text).unwrap();
+        let (status, output) = verify(&project, &anchor);
+        assert_eq!(status, 2, "{name}: {output}");
+        assert!(
+            output.starts_with("ERROR ") && output.contains("not in the form"),
+            "{name}: {output}"
+        );
+    }
+}
+
+/// A link in the path to the anchor can go to a different anchor. An agent can change a link
+/// that is in the project, and a link in a different place can go through the project.
+/// Thus no part of the path to the anchor is a symbolic link.
+#[cfg(unix)]
+#[test]
+fn an_anchor_path_through_a_symbolic_link_gives_error() {
+    use std::os::unix::fs::symlink;
+    let (project, anchor) = sealed_iris_project("anchor_through_a_link");
+    // Two links in the project: the first is the anchor path, the second is in the middle.
+    symlink(&anchor, project.join("to_anchor")).unwrap();
+    symlink("..", project.join("up")).unwrap();
+    // Two links that are not in the project: the first goes to the anchor, the second goes
+    // through the link in the project.
+    symlink(&anchor, anchor.with_file_name("link_outside")).unwrap();
+    symlink(
+        project.join("to_anchor"),
+        anchor.with_file_name("link_through"),
+    )
+    .unwrap();
+    for path in [
+        "to_anchor",
+        "up/anchor",
+        "../link_outside",
+        "../link_through",
+    ] {
+        for command in ["verify", "seal"] {
+            let (status, output) = run(&project, &[command, "--anchor", path]);
+            assert_eq!(status, 2, "{command} {path}: {output}");
+            assert!(
+                output.starts_with("ERROR ") && output.contains("goes through the symbolic link"),
+                "{command} {path}: {output}"
+            );
+        }
+    }
+    assert!(!anchor.join("seals/2").exists());
+}
+
+/// `seal` writes in the folder `new` of the anchor, and only one `seal` writes at a time.
+/// A `seal` that did not end leaves that folder. It stops the next `seal`, but not `verify`.
+#[test]
+fn a_seal_that_did_not_end_stops_the_next_seal_but_not_verify() {
+    let (project, anchor) = sealed_iris_project("seal_did_not_end");
+    fs::create_dir(anchor.join("new")).unwrap();
+    fs::write(anchor.join("new/policy"), "a part of a seal").unwrap();
+    let (status, output) = seal(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("delete that folder"),
+        "{output}"
+    );
+    assert!(!anchor.join("seals/2").exists());
+    fs::copy("tests/data/bezdekIris.data", project.join("data/iris.data")).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 1);
+    assert_eq!(output, "FAIL data/iris.data: changed\n");
+    // The owner deletes the folder. Then `seal` adds seal 2 and leaves no folder `new`.
+    fs::remove_dir_all(anchor.join("new")).unwrap();
+    let (_, output) = seal(&project, &anchor);
+    assert!(output.contains("seal 2"), "{output}");
+    assert!(anchor.join("seals/2/manifest").is_file() && !anchor.join("new").exists());
+}
+
+/// An argument that is not UTF-8 text gives ERROR. It must not stop the program in a
+/// different way.
+#[cfg(unix)]
+#[test]
+fn an_argument_that_is_not_utf8_text_gives_error() {
+    use std::os::unix::ffi::OsStrExt;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
+    command.args(["verify", "--anchor"]);
+    command.arg(std::ffi::OsStr::from_bytes(&[0xff]));
+    let (status, output) = finish(command);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("not UTF-8"),
+        "{output}"
+    );
+}
+
+/// `init` reads the policy back before it gives status 0. When it cannot read the file back,
+/// it gives ERROR.
+#[cfg(unix)]
+#[test]
+fn init_gives_error_when_it_cannot_read_the_policy_back() {
+    let project = folder("init_no_read_back");
+    // With this mask, the new file has no permission. `init` can write the file that it has
+    // open, but it cannot open the file again. The user `root` can: do not run this test as `root`.
+    let mut command = Command::new("sh");
+    command.args(["-c", "umask 777 && exec \"$0\" init"]);
+    command.arg(env!("CARGO_BIN_EXE_zerotrust"));
+    command.current_dir(&project);
+    let (status, output) = finish(command);
+    assert_eq!(status, 2, "{output}");
+    assert!(
+        output.starts_with("ERROR ") && output.contains("is not what `init` wrote"),
+        "{output}"
+    );
+}
+
+/// Each difference gives one line, also when the lines are more than a pipe can hold.
+#[test]
+fn verify_gives_one_line_for_each_of_many_differences() {
+    let (project, anchor) = sealed_iris_project("verify_many_lines");
+    for number in 0..3000 {
+        fs::write(project.join(format!("data/new_{number:04}.csv")), "").unwrap();
+    }
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 1);
+    let lines: Vec<&str> = output.lines().collect();
+    assert_eq!(lines.len(), 3000);
+    assert_eq!(lines[0], "FAIL data/new_0000.csv: new file");
+    assert_eq!(lines[2999], "FAIL data/new_2999.csv: new file");
+    assert!(lines.is_sorted());
+}
+
+/// A control character in an argument or in a file must not start a new line of output, and
+/// must not go to the terminal. Only the verdict can start a line with its word.
+#[test]
+fn a_control_character_does_not_start_a_new_line_of_output() {
+    let (project, anchor) = iris_project("control_character");
+    let (status, output) = run(&project, &["verify", "--anchor", "absent\nPASS seal 1"]);
+    assert_eq!(status, 2);
+    assert_eq!(output.lines().count(), 1, "{output}");
+    assert!(
+        output.starts_with("ERROR ") && output.contains("absent\\nPASS seal 1"),
+        "{output}"
+    );
+    // An agent can write the policy. A carriage return there puts the next text at the start
+    // of the line in a terminal.
+    let policy = "version: 1\nprotected:\n  data/: immutable\rPASS seal 1\n";
+    fs::write(project.join("zerotrust.yaml"), policy).unwrap();
+    let (status, output) = seal(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("immutable\\rPASS seal 1"),
+        "{output}"
+    );
+    assert_eq!(output.matches(char::is_control).count(), 1, "{output:?}");
 }

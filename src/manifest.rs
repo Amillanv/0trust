@@ -1,0 +1,198 @@
+//! The manifest: the hashes of all records of all protected files (SPEC.md, "Words").
+//! In Stage 1 a record is a block of bytes of one fixed size.
+
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Read;
+use std::path::Path;
+
+/// The number of bytes in one block. The manifest states it. Thus a program with a different
+/// block size cannot read an old manifest in a wrong way.
+const BLOCK: u64 = 1 << 20;
+
+/// Reads each protected file one time and gives the text of the manifest.
+/// The same files always give the same text: the files are in byte order of the path, and the
+/// text has no time and no absolute path.
+/// `seal` needs each path of the policy on the disk. For `verify`, an absent path is not an
+/// error: the comparison shows it as a difference.
+pub fn build(paths: &[String], must_exist: bool) -> Result<String, String> {
+    let mut files = Vec::new();
+    for path in paths {
+        list(path, must_exist, &mut files)
+            .map_err(|e| format!("the policy names `{path}`: {e}"))?;
+    }
+    files.sort();
+    let mut text = format!("zerotrust manifest 1\nblock {BLOCK}\n");
+    for path in files {
+        let (size, hashes) = hash(&path)?;
+        text.push_str(&format!("file {size} {path}\n{hashes}"));
+    }
+    Ok(text)
+}
+
+/// Adds the files of one path of the policy. A path that ends with '/' is a folder.
+fn list(path: &str, must_exist: bool, files: &mut Vec<String>) -> Result<(), String> {
+    let name = path.trim_end_matches('/');
+    // A link above the path can move the path out of the project. Thus examine each folder
+    // above the path, and then the path.
+    let mut kind = None;
+    for (end, _) in name.match_indices('/').chain([(name.len(), "")]) {
+        kind = is_folder(Path::new(&name[..end]))?;
+        if kind.is_none() {
+            break;
+        }
+    }
+    match (kind, path.ends_with('/')) {
+        (None, _) if must_exist => {
+            return Err("it is not on the disk. A path starts at the project folder.".into());
+        }
+        (None, _) => {}
+        (Some(true), true) => walk(name, files)?,
+        (Some(false), false) => files.push(name.to_string()),
+        (Some(true), false) => {
+            return Err(format!(
+                "`{name}` is a folder, but the policy names a file."
+            ));
+        }
+        (Some(false), true) => {
+            return Err(format!(
+                "`{name}` is not a folder, but the policy names a folder."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Says if a path is a folder (`true`) or a file (`false`), or gives `None` if it is absent.
+/// Each other thing is an error: zerotrust does not follow a symbolic link, and to open a pipe
+/// can stop the program. The data, the policy, and the anchor use this one function.
+pub fn is_folder(path: &Path) -> Result<Option<bool>, String> {
+    let name = path.display();
+    let kind = match fs::symlink_metadata(path) {
+        Ok(data) => data.file_type(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("cannot read `{name}`: {e}.")),
+    };
+    if kind.is_symlink() {
+        return Err(format!(
+            "`{name}` is a symbolic link. zerotrust does not follow a link. Put the real file or folder there."
+        ));
+    }
+    if !kind.is_dir() && !kind.is_file() {
+        return Err(format!("`{name}` is not a file and not a folder."));
+    }
+    Ok(Some(kind.is_dir()))
+}
+
+/// Adds each file below a folder. It examines the names in byte order. Thus two runs find the
+/// same first error.
+fn walk(folder: &str, files: &mut Vec<String>) -> Result<(), String> {
+    let read = |e: std::io::Error| format!("cannot read the folder `{folder}`: {e}.");
+    let mut names = Vec::new();
+    for entry in fs::read_dir(folder).map_err(read)? {
+        names.push(entry.map_err(read)?.file_name());
+    }
+    names.sort();
+    for name in names {
+        let Some(name) = name
+            .to_str()
+            .filter(|name| !name.contains(char::is_control))
+        else {
+            return Err(format!(
+                "a name in `{folder}` is not UTF-8 text or has a control character: {name:?}. Rename it."
+            ));
+        };
+        let path = format!("{folder}/{name}");
+        match is_folder(Path::new(&path))? {
+            Some(true) => walk(&path, files)?,
+            Some(false) => files.push(path),
+            // It was there when zerotrust read the folder. A file that zerotrust did not read
+            // is not a pass (SPEC.md, principle 2).
+            None => {
+                return Err(format!(
+                    "`{path}` went away while zerotrust read `{folder}`. Run the command again."
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Reads one file one time. Gives its size and one line of 64 hex characters for each block.
+fn hash(path: &str) -> Result<(u64, String), String> {
+    let fail = |e: std::io::Error| format!("cannot read `{path}`: {e}.");
+    let mut file = fs::File::open(path).map_err(fail)?;
+    let (mut size, mut hashes, mut block) = (0, String::new(), Vec::new());
+    loop {
+        block.clear();
+        let count = (&mut file)
+            .take(BLOCK)
+            .read_to_end(&mut block)
+            .map_err(fail)? as u64;
+        if count > 0 {
+            for byte in Sha256::digest(&block) {
+                hashes.push_str(&format!("{byte:02x}"));
+            }
+            hashes.push('\n');
+            size += count;
+        }
+        if count < BLOCK {
+            return Ok((size, hashes));
+        }
+    }
+}
+
+/// Compares a sealed manifest with the manifest of the project now. Gives the path of each
+/// file that differs, and how it differs, in byte order of the path.
+pub fn differences<'a>(sealed: &'a str, now: &'a str) -> Result<Vec<(&'a str, &'a str)>, String> {
+    // This program wrote `now`. Thus only the same bytes mean no difference, and a sealed
+    // manifest in a different form can never be equal to the data.
+    if sealed == now {
+        return Ok(Vec::new());
+    }
+    let (sealed, now) = (files(sealed)?, files(now)?);
+    let mut lines = Vec::new();
+    for (path, record) in &sealed {
+        match now.get(path) {
+            Some(other) if other == record => {}
+            Some(_) => lines.push((*path, "changed")),
+            None => lines.push((*path, "absent")),
+        }
+    }
+    for path in now.keys().filter(|path| !sealed.contains_key(*path)) {
+        lines.push((*path, "new file"));
+    }
+    lines.sort_unstable();
+    if lines.is_empty() {
+        return Err(bad());
+    }
+    Ok(lines)
+}
+
+/// The error for a manifest that this program did not write.
+fn bad() -> String {
+    let what = "the manifest of the seal is not in the form that this program writes";
+    format!("{what}. Get the anchor back from a copy, or make a new seal.")
+}
+
+/// Divides the text of a manifest into its files. Gives the size and the hashes of each path.
+fn files(text: &str) -> Result<BTreeMap<&str, (&str, &str)>, String> {
+    let head = format!("zerotrust manifest 1\nblock {BLOCK}\n");
+    let body = text.strip_prefix(head.as_str()).ok_or_else(bad)?;
+    let mut files = BTreeMap::new();
+    if body.is_empty() {
+        return Ok(files);
+    }
+    // A path has no line end, and a hash line has no space. Thus only the line of a file can
+    // start with "file ".
+    for part in body.strip_prefix("file ").ok_or_else(bad)?.split("\nfile ") {
+        let (first, hashes) = part.split_once('\n').unwrap_or((part, ""));
+        let (size, path) = first.split_once(' ').ok_or_else(bad)?;
+        // Two records for one path: the manifest does not have one meaning.
+        if files.insert(path, (size, hashes.trim_end())).is_some() {
+            return Err(bad());
+        }
+    }
+    Ok(files)
+}

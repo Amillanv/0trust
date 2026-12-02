@@ -28,9 +28,24 @@ protected:
 
 fn main() -> ExitCode {
     command().unwrap_or_else(|message| {
-        println!("ERROR {message}");
+        line(&format!("ERROR {message}"));
         ExitCode::from(ERROR)
     })
+}
+
+/// Prints one FAIL line or one ERROR line. It shows a control character as its code. Thus a
+/// name or an argument cannot start a new line, and cannot change what a terminal shows:
+/// a line that starts with the word of a verdict comes only from zerotrust.
+fn line(text: &str) {
+    let mut shown = String::new();
+    for c in text.chars() {
+        if c.is_control() {
+            shown.extend(c.escape_default());
+        } else {
+            shown.push(c);
+        }
+    }
+    println!("{shown}");
 }
 
 /// Runs the command that the arguments name.
@@ -140,17 +155,17 @@ fn verify(flag: Option<&str>) -> Result<ExitCode, String> {
     let mut failed = match policy_bytes()? {
         Some(bytes) if bytes == policy.as_bytes() => false,
         Some(_) => {
-            println!("FAIL {name}: the policy changed");
+            line(&format!("FAIL {name}: the policy changed"));
             true
         }
         None => {
-            println!("FAIL {name}: absent");
+            line(&format!("FAIL {name}: absent"));
             true
         }
     };
     let now = manifest::build(&policy::parse(&policy)?, false)?;
     for (path, difference) in manifest::differences(&manifest, &now)? {
-        println!("FAIL {path}: {difference}");
+        line(&format!("FAIL {path}: {difference}"));
         failed = true;
     }
     if failed {

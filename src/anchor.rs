@@ -48,6 +48,12 @@ pub fn find(flag: Option<&str>) -> Result<PathBuf, String> {
             "the anchor `{given}` is inside the project. Use a folder that an agent cannot write."
         ));
     }
+    // The other direction: an agent can write the project, and thus a part of that anchor.
+    if project.starts_with(&anchor) {
+        return Err(format!(
+            "the project is inside the anchor `{given}`. Use a folder that does not have the project in it."
+        ));
+    }
     Ok(anchor)
 }
 

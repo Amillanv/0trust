@@ -318,6 +318,14 @@ fn seal_stops_when_the_anchor_is_not_a_folder_outside_the_project() {
         output.starts_with("ERROR ") && output.contains("anchor"),
         "{output}"
     );
+    // The folder above the project has the project in it. An agent can write a part of it.
+    let (status, output) = seal(&project, &project.join(".."));
+    assert_eq!(status, 2);
+    assert!(
+        output.contains("the project is inside the anchor"),
+        "{output}"
+    );
+    assert!(!project.join("../seals").exists() && !project.join("../new").exists());
     // A variable with no value is not the project folder.
     let (status, output) = run(&project, &["seal", "--anchor", ""]);
     assert_eq!(status, 2);
@@ -922,4 +930,29 @@ fn verify_gives_one_line_for_each_of_many_differences() {
     assert_eq!(lines[0], "FAIL data/new_0000.csv: new file");
     assert_eq!(lines[2999], "FAIL data/new_2999.csv: new file");
     assert!(lines.is_sorted());
+}
+
+/// A control character in an argument or in a file must not start a new line of output, and
+/// must not go to the terminal. Only the verdict can start a line with its word.
+#[test]
+fn a_control_character_does_not_start_a_new_line_of_output() {
+    let (project, anchor) = iris_project("control_character");
+    let (status, output) = run(&project, &["verify", "--anchor", "absent\nPASS seal 1"]);
+    assert_eq!(status, 2);
+    assert_eq!(output.lines().count(), 1, "{output}");
+    assert!(
+        output.starts_with("ERROR ") && output.contains("absent\\nPASS seal 1"),
+        "{output}"
+    );
+    // An agent can write the policy. A carriage return there puts the next text at the start
+    // of the line in a terminal.
+    let policy = "version: 1\nprotected:\n  data/: immutable\rPASS seal 1\n";
+    fs::write(project.join("zerotrust.yaml"), policy).unwrap();
+    let (status, output) = seal(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("immutable\\rPASS seal 1"),
+        "{output}"
+    );
+    assert_eq!(output.matches(char::is_control).count(), 1, "{output:?}");
 }

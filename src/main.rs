@@ -128,7 +128,7 @@ fn init_key(flag: Option<&str>, file: &str) -> Result<ExitCode, String> {
     })?;
     write_new(&anchor.join(anchor::KEY), &seal::key_line(&blob))?;
     let fingerprint = seal::fingerprint(&blob);
-    let next = "zerotrust seal --key <key file>";
+    let next = "zerotrust seal --anchor <folder> --key <key file>";
     println!("key.pub is in the anchor. The next step is `{next}`. Fingerprint: {fingerprint}");
     Ok(ExitCode::SUCCESS)
 }
@@ -182,11 +182,19 @@ fn sign(
     key_file: &str,
 ) -> Result<ExitCode, String> {
     let number = anchor::newest(anchor)? + 1;
-    let manifest = manifest::build(paths, true)?;
+    // The owner signs the hash of the newest seal. Thus that seal must be good now: if not,
+    // the new seal joins a seal that was changed.
     let before = match number {
         1 => None,
+        _ if read_seal(anchor, number - 1, key)?.is_none() => {
+            return Err(format!(
+                "zerotrust added no seal: seal {} of the anchor is not good for the key of the anchor. Get the anchor back from a copy, or make a new anchor.",
+                number - 1
+            ));
+        }
         _ => Some(anchor::read(anchor, number - 1, "seal")?),
     };
+    let manifest = manifest::build(paths, true)?;
     let text = seal::text(
         number,
         policy.as_bytes(),
@@ -222,6 +230,23 @@ fn anchor_key(anchor: &Path) -> Result<Vec<u8>, String> {
     })
 }
 
+/// The bytes of the policy and of the manifest of a seal, or `None` for a seal with a
+/// signature that is not good.
+type Sealed = Option<(Vec<u8>, Vec<u8>)>;
+
+/// Reads one seal and examines its signature for the key, on the bytes as they are.
+fn read_seal(anchor: &Path, number: u64, key: &[u8]) -> Result<Sealed, String> {
+    let policy = anchor::read(anchor, number, "policy")?;
+    let manifest = anchor::read(anchor, number, "manifest")?;
+    let signature = anchor::read(anchor, number, "seal")?;
+    let before = match number {
+        1 => None,
+        _ => Some(anchor::read(anchor, number - 1, "seal")?),
+    };
+    let text = seal::text(number, &policy, &manifest, before.as_deref());
+    Ok(seal::is_good(&signature, key, &text).then_some((policy, manifest)))
+}
+
 /// Examines the newest seal of the anchor, and then compares the project with it. Prints one
 /// line for each difference, or the one line of the good verdict.
 fn verify(flag: Option<&str>) -> Result<ExitCode, String> {
@@ -231,23 +256,15 @@ fn verify(flag: Option<&str>) -> Result<ExitCode, String> {
         return Err("the anchor has no seal. Run `zerotrust seal` first.".into());
     }
     let key = anchor_key(&anchor)?;
-    let policy = anchor::read(&anchor, number, "policy")?;
-    let manifest = anchor::read(&anchor, number, "manifest")?;
-    let signature = anchor::read(&anchor, number, "seal")?;
-    let before = match number {
-        1 => None,
-        _ => Some(anchor::read(&anchor, number - 1, "seal")?),
-    };
-    // The signature comes first, on the bytes as they are. If it is not good, the policy and
-    // the manifest of the seal are not from the owner: zerotrust does not read them as text,
-    // and it does not compare the data with them.
-    let text = seal::text(number, &policy, &manifest, before.as_deref());
-    if !seal::is_good(&signature, &key, &text) {
+    // The signature comes first. If it is not good, the policy and the manifest of the seal
+    // are not from the owner: zerotrust does not read them as text, and it does not compare
+    // the data with them.
+    let Some((policy, manifest)) = read_seal(&anchor, number, &key)? else {
         line(&format!(
             "FAIL seal {number}: the signature is not good for the key of the anchor"
         ));
         return Ok(ExitCode::from(FAIL));
-    }
+    };
     let as_text = |bytes: Vec<u8>, name: &str| {
         String::from_utf8(bytes)
             .map_err(|_| format!("the {name} of seal {number} is not UTF-8 text. Make a new seal."))

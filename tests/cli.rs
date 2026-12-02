@@ -1140,7 +1140,8 @@ fn init_puts_the_public_key_into_the_anchor_and_shows_its_fingerprint() {
         output.ends_with(&format!("Fingerprint: {fingerprint}\n")),
         "{output}"
     );
-    assert!(output.contains("seal --key <key file>"), "{output}");
+    let next = "seal --anchor <folder> --key <key file>";
+    assert!(output.contains(next), "{output}");
     // `init` for the anchor writes nothing into the project.
     let mut names: Vec<_> = fs::read_dir(&project)
         .unwrap()
@@ -1512,7 +1513,7 @@ fn seal_signs_with_a_key_that_has_a_passphrase() {
     let seal_with = |passphrase: &str| {
         let ask = root.join("ask");
         fs::write(&ask, format!("#!/bin/sh\necho '{passphrase}'\n")).unwrap();
-        fs::set_permissions(&ask, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&ask, fs::Permissions::from_mode(0o700)).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
         command.args(["seal", "--anchor", anchor.to_str().unwrap(), "--key"]);
         command.arg(&key).current_dir(&project);
@@ -1576,4 +1577,41 @@ fn seal_does_not_run_an_ssh_keygen_that_is_in_the_project() {
             "{first}"
         );
     }
+}
+
+/// `seal` examines the newest seal of the anchor before it signs the hash of that seal. Thus
+/// the owner does not sign a seal that was changed, and each seal is joined to a good seal.
+#[test]
+fn seal_adds_nothing_when_the_newest_seal_is_not_good() {
+    for name in ["policy", "manifest", "seal"] {
+        let (project, anchor) = sealed_iris_project(&format!("seal_on_a_changed_{name}"));
+        let file = anchor.join(format!("seals/1/{name}"));
+        let mut bytes = fs::read(&file).unwrap();
+        bytes[10] ^= 1;
+        fs::write(&file, bytes).unwrap();
+        let (status, output) = seal(&project, &anchor);
+        assert_eq!(status, 2, "{name}: {output}");
+        assert!(
+            output.starts_with("ERROR zerotrust added no seal: seal 1 of the anchor is not good"),
+            "{name}: {output}"
+        );
+        assert!(
+            !anchor.join("seals/2").exists() && !anchor.join("new").exists(),
+            "{name}"
+        );
+    }
+    // The seal before the newest seal: seal 2 is not good when the file of seal 1 changed.
+    let (project, anchor) = sealed_iris_project("seal_on_a_changed_seal_before");
+    assert_eq!(seal(&project, &anchor).0, 0);
+    let file = anchor.join("seals/1/seal");
+    let mut bytes = fs::read(&file).unwrap();
+    bytes[100] ^= 1;
+    fs::write(&file, bytes).unwrap();
+    let (status, output) = seal(&project, &anchor);
+    assert_eq!(status, 2, "{output}");
+    assert!(
+        output.starts_with("ERROR zerotrust added no seal: seal 2 of the anchor is not good"),
+        "{output}"
+    );
+    assert!(!anchor.join("seals/3").exists() && !anchor.join("new").exists());
 }

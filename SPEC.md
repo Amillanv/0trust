@@ -56,7 +56,7 @@ One word has one meaning.
 | Reader | A pure function. It gets the bytes of one file and gives the records. |
 | Rule | How the records of a file can change. `immutable`: no change. `append_only`: new records at the end only. |
 | Manifest | The hashes of all records of all protected files. |
-| Seal | The signature of the owner on one manifest and one policy. |
+| Seal | The signature of the owner on one policy, one manifest, the number of the seal, and the hash of the seal before it. |
 | Anchor | A place that an agent cannot write. It keeps the public key of the owner and each seal, with the policy and the manifest of that seal. |
 | Verdict | `PASS` (status 0). `FAIL` (status 1): a change that the rules do not permit. `ERROR` (status 2): the check is not complete. |
 | Receipt | The signed record of one run: the command, the code, the data, the results, and the actor. |
@@ -104,9 +104,11 @@ The owner made these decisions:
 4. The first anchor is a folder outside the project. It keeps the public key of the owner and
    each seal, with the policy and the manifest of that seal. The project keeps no manifest and no
    seal. `seal` adds a seal there and deletes none. `seal` gives each seal the next number and
-   signs that number. The newest seal is the seal with the highest number. `verify` uses only
-   that key and the newest seal. It does not use the key that is in the seal. It does not use a
-   key, a seal, or a manifest from the project.
+   signs that number. `seal` also signs the hash of the seal before it. The first seal signs the
+   word `none` in that place. The newest seal is the seal with the highest number. `verify` uses
+   only that key, the newest seal, and the hash of the seal before the newest seal. A change of
+   the seal before the newest seal gives `FAIL`. `verify` does not use the key that is in the
+   seal. It does not use a key, a seal, or a manifest from the project.
    `verify` does the signature check in its own code. The line with `PASS` shows the number of
    the seal and the fingerprint of that key. The fingerprint has the form that `ssh-keygen -l` shows.
 5. Stage 1 adds two dependencies: `sha2` for the hashes and `ed25519-compact` for the signature check.

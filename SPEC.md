@@ -55,7 +55,7 @@ One word has one meaning.
 | Rule | How the records of a file can change. `immutable`: no change. `append_only`: new records at the end only. |
 | Manifest | The hashes of all records of all protected files. |
 | Seal | The signature of the owner on one manifest and one policy. |
-| Anchor | A place that an agent cannot write. It keeps the public key of the owner. A later anchor can keep seals also. |
+| Anchor | A place that an agent cannot write. It keeps the public key of the owner and the current seal. |
 | Verdict | `PASS` (status 0). `FAIL` (status 1): a change that the rules do not permit. `ERROR` (status 2): the check is not complete. |
 | Receipt | The signed record of one run: the command, the code, the data, the results, and the actor. |
 
@@ -81,7 +81,6 @@ zerotrust assumes:
 zerotrust cannot:
 - Tell you if data was correct before the first seal. It shows a change. It does not show the truth.
 - Name the actor of a change that did not go through `zerotrust run`. It shows between which two seals the change occurred.
-- Find the return of an old seal in Stage 1. An old seal with its old policy, manifest, and data still gives `PASS`.
 - Stop a change. It finds the change. File permissions and containers stop changes.
 - Protect you from an agent that controls the operating system of the computer that gives the verdict.
 
@@ -98,7 +97,8 @@ The owner made these decisions:
 1. The license is Apache-2.0. The file `LICENSE` has the text.
 2. The policy is a YAML file.
 3. The signing key is an Ed25519 SSH key with a passphrase.
-4. The first anchor is a place outside the project. It keeps the public key of the owner.
-   `verify` uses only that key. It does not use a key from the seal or from the project.
-   `verify` does the signature check in its own code and prints the fingerprint of the key.
+4. The first anchor is a place outside the project. It keeps the public key of the owner and
+   the current seal. `seal` puts the seal there. `verify` uses only that key and that seal.
+   It does not use the key that is in the seal. It does not use a key or a seal from the project.
+   `verify` does the signature check in its own code. The `PASS` line also gives the fingerprint of that key.
 5. Stage 1 adds two dependencies: `sha2` for the hashes and `ed25519-compact` for the signature check.

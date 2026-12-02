@@ -5,9 +5,6 @@
 /// The name of the policy file. It is in the root of the project.
 pub const FILE: &str = "zerotrust.yaml";
 
-/// When one of these is first in a path, YAML reads a feature: an alias, a tag, a quote, a list.
-const YAML_SIGNS: &str = "&*!|>'\"%@`{}[],#?-:";
-
 /// Gives the protected paths of a policy. A path that ends with '/' is a folder.
 pub fn parse(text: &str) -> Result<Vec<String>, String> {
     let mut paths: Vec<String> = Vec::new();
@@ -79,14 +76,17 @@ pub fn parse(text: &str) -> Result<Vec<String>, String> {
 /// Says why a path is not permitted, or gives `None`.
 fn path_problem(path: &str, paths: &[String]) -> Option<String> {
     let is_inside = |folder: &str, other: &str| folder.ends_with('/') && other.starts_with(folder);
-    if path.starts_with('/') || path.contains('\\') {
-        return Some(
-            "use a path that is relative to the project, with `/` between the names.".into(),
-        );
+    // This is a list of what is permitted, not of what is not. Thus no sign of YAML can be in
+    // a path, and nothing can be forgotten. A file with a different name is protected by its folder.
+    let permitted = |c: char| c.is_ascii_alphanumeric() || "._-/".contains(c);
+    if !path.chars().all(permitted) || path.starts_with('-') {
+        let rule = "ASCII letters, digits, `.`, `_`, `-`, and `/`, and it does not start with `-`";
+        return Some(format!(
+            "a path can have only {rule}. For a different name, protect its folder."
+        ));
     }
-    let not_plain = path.starts_with(|sign| YAML_SIGNS.contains(sign));
-    if not_plain || path.contains(" #") || path.ends_with(' ') {
-        return Some("YAML does not read this path as it is written. Rename the path.".into());
+    if path.starts_with('/') {
+        return Some("use a path that is relative to the project.".into());
     }
     if path
         .trim_end_matches('/')
@@ -95,9 +95,6 @@ fn path_problem(path: &str, paths: &[String]) -> Option<String> {
         || path.ends_with("//")
     {
         return Some("a path must stay in the project. Do not use `..`, `.`, or `//`.".into());
-    }
-    if path.contains(char::is_control) {
-        return Some("the path has a control character. Rename the path.".into());
     }
     for other in paths {
         if other == path {

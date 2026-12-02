@@ -131,21 +131,38 @@ fn a_policy_that_is_not_in_the_subset_gives_error() {
             "  data/: &rule immutable\n  more/: *rule\n",
             "unknown rule",
         ),
-        (
-            "alias_as_a_path",
-            "  *data: immutable\n",
-            "YAML does not read",
-        ),
-        ("quotes", "  \"data/\": immutable\n", "YAML does not read"),
+        // A path can have only the permitted characters. Thus no sign of YAML can be in it.
+        ("alias_as_a_path", "  *data: immutable\n", "can have only"),
+        ("quotes", "  \"data/\": immutable\n", "can have only"),
         (
             "comment_in_a_path",
             "  data/a #b: immutable\n",
-            "YAML does not read",
+            "can have only",
         ),
         (
             "space_before_the_colon",
             "  data/ : immutable\n",
-            "YAML does not read",
+            "can have only",
+        ),
+        (
+            "space_in_a_path",
+            "  my data/: immutable\n",
+            "can have only",
+        ),
+        (
+            "letter_that_is_not_ascii",
+            "  caf\u{e9}/: immutable\n",
+            "can have only",
+        ),
+        (
+            "backslash",
+            "  data\\iris.data: immutable\n",
+            "can have only",
+        ),
+        (
+            "starts_with_a_hyphen",
+            "  -data/: immutable\n",
+            "can have only",
         ),
         ("list", "  - data/\n", "key: value"),
         ("rule_of_stage_2", "  data/: append_only\n", "not built"),

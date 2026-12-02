@@ -3,7 +3,7 @@
 
 use crate::manifest::is_folder;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// The variable that gives the anchor when the flag `--anchor` is absent.
 const VARIABLE: &str = "ZEROTRUST_ANCHOR";
@@ -18,18 +18,27 @@ pub fn find(flag: Option<&str>) -> Result<PathBuf, String> {
     };
     let project = fs::canonicalize(".").map_err(|e| format!("cannot read the project: {e}."))?;
     let absent = || format!("the anchor `{given}` is not a folder. Make it outside the project.");
-    // An agent can change a link that is in the project, and then the link goes to a different
-    // anchor. Thus zerotrust follows the path one part at a time, and it stops at such a link.
+    // A link in the path can go to a different anchor. An agent can change a link that is in
+    // the project, and a link in a different place can go through the project. Thus no part
+    // of the path is a link. With no link, `..` is the folder above.
     let mut anchor = project.clone();
     for part in Path::new(&given).components() {
-        anchor.push(part);
-        if anchor.starts_with(&project) && anchor.is_symlink() {
+        match part {
+            Component::ParentDir => {
+                anchor.pop();
+            }
+            Component::CurDir => {}
+            _ => anchor.push(part),
+        }
+        if anchor.is_symlink() {
             return Err(format!(
-                "the anchor `{given}` goes through a symbolic link that is in the project. An agent can change that link. Give the real path."
+                "the anchor `{given}` goes through the symbolic link `{}`. A link can go to a different anchor. Give the real path of the anchor.",
+                anchor.display()
             ));
         }
-        anchor = fs::canonicalize(&anchor).map_err(|_| absent())?;
     }
+    // The name as the disk has it: a disk can ignore the case of letters.
+    let anchor = fs::canonicalize(&anchor).map_err(|_| absent())?;
     // A path with no part is not the project folder: it is no path.
     if given.is_empty() || !anchor.is_dir() {
         return Err(absent());

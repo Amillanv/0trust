@@ -45,7 +45,8 @@ fn folder(name: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();
-    path
+    // The real path: the path to an anchor must have no symbolic link.
+    fs::canonicalize(path).unwrap()
 }
 
 /// Runs the real program in `dir`. Gives the exit status and the standard output.
@@ -808,36 +809,41 @@ fn a_sealed_manifest_in_a_different_form_gives_error() {
     }
 }
 
-/// An agent can change a link that is in the project, and then the link goes to a different
-/// anchor. Thus the path to the anchor must not go through such a link.
+/// A link in the path to the anchor can go to a different anchor. An agent can change a link
+/// that is in the project, and a link in a different place can go through the project.
+/// Thus no part of the path to the anchor is a symbolic link.
 #[cfg(unix)]
 #[test]
-fn an_anchor_path_through_a_link_in_the_project_gives_error() {
+fn an_anchor_path_through_a_symbolic_link_gives_error() {
     use std::os::unix::fs::symlink;
     let (project, anchor) = sealed_iris_project("anchor_through_a_link");
-    // The first link is the anchor path. The second link is in the middle of the path.
+    // Two links in the project: the first is the anchor path, the second is in the middle.
     symlink(&anchor, project.join("to_anchor")).unwrap();
     symlink("..", project.join("up")).unwrap();
-    for path in ["to_anchor", "up/anchor"] {
+    // Two links that are not in the project: the first goes to the anchor, the second goes
+    // through the link in the project.
+    symlink(&anchor, anchor.with_file_name("link_outside")).unwrap();
+    symlink(
+        project.join("to_anchor"),
+        anchor.with_file_name("link_through"),
+    )
+    .unwrap();
+    for path in [
+        "to_anchor",
+        "up/anchor",
+        "../link_outside",
+        "../link_through",
+    ] {
         for command in ["verify", "seal"] {
             let (status, output) = run(&project, &[command, "--anchor", path]);
             assert_eq!(status, 2, "{command} {path}: {output}");
             assert!(
-                output.starts_with("ERROR ") && output.contains("link that is in the project"),
+                output.starts_with("ERROR ") && output.contains("goes through the symbolic link"),
                 "{command} {path}: {output}"
             );
         }
     }
     assert!(!anchor.join("seals/2").exists());
-    // zerotrust knows only that an agent can write the project. A link in a different place
-    // is permitted: `verify` finds seal 1.
-    symlink(&anchor, anchor.with_file_name("link_outside")).unwrap();
-    let (status, output) = run(&project, &["verify", "--anchor", "../link_outside"]);
-    assert_eq!(status, 2);
-    assert!(
-        output.contains("seal 1") && output.contains("no signature"),
-        "{output}"
-    );
 }
 
 /// `seal` writes in the folder `new` of the anchor, and only one `seal` writes at a time.

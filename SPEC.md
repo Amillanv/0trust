@@ -36,7 +36,8 @@ A change that is against a principle is wrong. No reason makes it correct.
    one file format into records. A new format adds a reader and does not change the core.
 5. **Honest report.** A report says what zerotrust examined, what it did not examine, and what it
    cannot know.
-6. **Small.** Few lines, few dependencies, no `unsafe` code. `ci/guard.sh` holds the limits.
+6. **Small.** Few lines and few dependencies. The code of zerotrust has no `unsafe` code and no
+   build script. A dependency that the owner approved can have them. `ci/guard.sh` holds the limits.
 7. **Fast.** zerotrust reads each byte one time and uses all processors. Each stage gives its
    measured speed on a real data set.
 

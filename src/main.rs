@@ -194,7 +194,7 @@ fn sign(
     let fingerprint = seal::fingerprint(key);
     if !seal::is_good(&signature, key, &text) {
         return Err(format!(
-            "the new signature is not good for the key of the anchor. Sign with the key that has the fingerprint {fingerprint}."
+            "zerotrust added no seal: the signature from `{key_file}` is not from the key of the anchor. Give the key with the fingerprint {fingerprint}."
         ));
     }
     fs::remove_file(new.join("text")).map_err(fail)?;

@@ -1433,7 +1433,10 @@ fn seal_adds_nothing_when_the_new_signature_is_not_good() {
     // A key that is not the key of the anchor.
     let second = make_key(&anchor.with_file_name("."), "second", "ed25519");
     let result = seal_with_key(&project, &anchor, &second);
-    nothing("a second key", result, "not good for the key of the anchor");
+    // The line says that no seal was added, and it names the key file.
+    nothing("a second key", result, "zerotrust added no seal");
+    let result = seal_with_key(&project, &anchor, &second);
+    nothing("a second key", result, "second` is not from the key");
     // A key file that is not there: `ssh-keygen` does not sign.
     let result = seal_with_key(&project, &anchor, &anchor.with_file_name("absent"));
     nothing("no key file", result, "did not sign");
@@ -1472,7 +1475,7 @@ fn a_false_ssh_keygen_cannot_make_a_seal_or_a_verdict_line() {
     let (status, output) = finish(command);
     assert_eq!(status, 2, "{output}");
     assert!(
-        output.starts_with("ERROR ") && output.contains("not good for the key of the anchor"),
+        output.starts_with("ERROR ") && output.contains("zerotrust added no seal"),
         "{output}"
     );
     assert!(!output.contains("PASS"), "{output}");

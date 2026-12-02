@@ -32,7 +32,7 @@ The package name is `zerotrust`. The command is `0trust`.
 | [SPEC.md](SPEC.md) | The law for what 0trust is. Only the owner changes it. |
 | [ci/guard.sh](ci/guard.sh) | Deterministic checks: document size, source size, a number of tests that does not go down, no rule change in a code change. |
 | Workflow `guard` | Runs the guard of `main` on each pull request. A pull request cannot change the guard that examines it. |
-| Workflow `test` | Format, lints, and tests. It runs the code and the tests of the pull request, thus it has no secret. |
+| Workflow `test` | Format, lints, and tests of the pull request. The workflow gives this job no secret and a token that can only read. |
 | Workflow `ai-review` | A model reads all of the diff as a second reader. It runs from `main` and does not run code of the pull request. |
 | [ci/ruleset.json](ci/ruleset.json) | The branch rules for `main`: pull requests only, `guard` and `test` must pass. |
 
@@ -66,47 +66,52 @@ Use "Squash and merge" or "Rebase and merge". The rules reject a merge commit.
 ## Later: two accounts
 
 With two accounts, the agent account writes a change and the owner account approves it.
-The approval is independent only when an agent cannot use a credential of the owner (step 7).
-Do all the steps before Stage 1 is complete. The signing key of Stage 1 needs the same separation.
+The approval is independent only when an agent cannot use a credential of the owner.
+A credential of the owner is the `gh` token, the git password, an SSH key, the browser session,
+and, from Stage 1, the signing key. [SPEC.md](SPEC.md) makes the same assumption in "Limits".
+
+Do all the steps before Stage 1 is complete.
 
 | Account | Who uses it | What it does |
 |---|---|---|
 | Owner | The person, in the browser. | Approves, merges, and changes settings. It does not write changes. |
 | Agent | Each coding agent, in the terminal. | Pushes branches and opens pull requests. It cannot change settings. |
 
-Replace `<agent>` and `<owner>` with the names of the two accounts.
+Replace `<agent>` with the name of the agent account.
 
 1. The owner makes a second GitHub account for agents. The GitHub terms permit one machine
    account for each person. Turn on two-factor authentication.
 2. The owner opens Settings > Collaborators and adds `<agent>`. The agent account accepts the invitation.
-3. On the computer where agents work, sign in to `gh` as the agent:
+3. The owner makes a place where agents work. No credential of the owner is in that place.
+   Examples: a second user account of the operating system that is not an administrator,
+   a container, or a different computer. A terminal in the user account of the owner is not such a place.
+4. In that place, clone the repository and sign in to `gh` as the agent:
 
        gh auth login --hostname github.com --git-protocol https --web
 
-   `gh` shows a code and an address. If a browser window opens, close it: the owner is signed in there.
-   Open the address in a private window, sign in as `<agent>`, and enter the code.
-4. In this repository, make `git` use the account that is active in `gh`:
+   Enter the code in a browser that is signed in as `<agent>`, not as the owner.
+5. In the clone, make `git` use the account that is active in `gh`:
 
        git config --local credential.https://github.com.helper ""
        git config --local --add credential.https://github.com.helper "!gh auth git-credential"
 
-5. Make sure that this command gives `<agent>`:
+6. In the clone, make sure of three results:
 
-       gh api user --jq .login
+       gh auth status                      # shows only <agent>
+       git remote get-url --push origin    # starts with https://github.com/
+       printf 'protocol=https\nhost=github.com\n\n' | git credential fill | grep username
+                                           # gives username=<agent>
 
-6. The owner, in the browser, makes the branch rules strict. An agent does not do this step.
+7. The owner revokes each credential that an agent was able to read before step 3. On GitHub:
+   `gh` tokens are in Settings > Applications, personal access tokens are in Settings >
+   Developer settings, and SSH keys are in Settings > SSH and GPG keys. Make a new value for
+   each repository secret that was in a file on that computer.
+8. The owner, in the browser, makes the branch rules strict. An agent does not do this step.
    In the ruleset `main`, set "Required approvals" to 1. Turn on "Require review from Code Owners"
    and "Require approval of the most recent reviewable push".
-7. The owner removes each credential of the owner from the computer where agents work:
+9. The agent makes the change of step 8 in `ci/ruleset.json`, in a pull request of its own.
 
-       gh auth logout --user <owner>
-
-   Also delete the `github.com` password of `<owner>` in Keychain Access. Then make sure that
-   `gh auth status` shows only `<agent>`. After this step, the owner uses only the browser on that computer.
-8. The agent makes the change of step 6 in `ci/ruleset.json`, in a pull request of its own.
-
-Until step 7 is complete, the two accounts stop accidents only. An agent can find the token of
-the owner, approve its own change, and change the rules.
+If a step is not complete, the two accounts stop accidents only.
 
 Then each change goes this way:
 
@@ -117,7 +122,8 @@ Then each change goes this way:
 The owner does not push to the branch of an agent: the approval of the person who made the last
 push does not count for the merge. If the change is wrong, the owner tells the agent to correct it.
 
-One limit stays: an account that can push can read a repository secret through a workflow on its own branch.
+One limit stays: an account that can push can read a repository secret through a workflow on
+its own branch. Thus give each repository secret a small spend limit.
 
 ## Contribute
 

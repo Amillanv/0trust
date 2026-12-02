@@ -38,15 +38,11 @@ fn main() -> ExitCode {
 /// name or an argument cannot start a new line, and cannot change what a terminal shows:
 /// a line that starts with the word of a verdict comes only from zerotrust.
 fn line(text: &str) {
-    let mut shown = String::new();
-    for c in text.chars() {
-        if c.is_control() {
-            shown.extend(c.escape_default());
-        } else {
-            shown.push(c);
-        }
-    }
-    println!("{shown}");
+    let show = |c: char| match c.is_control() {
+        true => c.escape_default().to_string(),
+        false => c.to_string(),
+    };
+    println!("{}", text.chars().map(show).collect::<String>());
 }
 
 /// Runs the command that the arguments name.
@@ -92,10 +88,7 @@ fn flags<'a>(args: &[&'a str]) -> Option<(Option<&'a str>, Option<&'a str>)> {
 /// `init`: the file on the disk is the file that it wrote.
 fn write_new(path: &Path, text: &str) -> Result<(), String> {
     let name = path.display();
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
+    let mut file = fs::File::create_new(path)
         .map_err(|e| format!("cannot make `{name}`: {e}. `init` does not replace a file."))?;
     let written = file.write_all(text.as_bytes());
     drop(file);
@@ -195,15 +188,16 @@ fn sign(
         _ => Some(anchor::read(anchor, number - 1, "seal")?),
     };
     let manifest = manifest::build(paths, true)?;
-    let text = seal::text(
-        number,
-        policy.as_bytes(),
-        manifest.as_bytes(),
-        before.as_deref(),
-    );
+    let count = manifest.matches("\nfile ").count();
+    let (policy, manifest) = (policy.as_bytes(), manifest.as_bytes());
+    let text = seal::text(number, policy, manifest, before.as_deref());
     let fail = |e: std::io::Error| format!("cannot write seal {number} into the anchor: {e}.");
-    for (name, content) in [("policy", policy), ("manifest", &manifest), ("text", &text)] {
-        fs::write(new.join(name), content).map_err(fail)?;
+    for (name, bytes) in [
+        ("policy", policy),
+        ("manifest", manifest),
+        ("text", text.as_bytes()),
+    ] {
+        fs::write(new.join(name), bytes).map_err(fail)?;
     }
     let signature = seal::sign(&new.join("text"), key_file)?;
     let fingerprint = seal::fingerprint(key);
@@ -215,7 +209,6 @@ fn sign(
     fs::remove_file(new.join("text")).map_err(fail)?;
     fs::rename(new.join("text.sig"), new.join("seal")).map_err(fail)?;
     anchor::finish(anchor, new, number).map_err(fail)?;
-    let count = manifest.matches("\nfile ").count();
     println!("seal {number} is in the anchor. Protected files: {count}. Key: {fingerprint}");
     Ok(ExitCode::SUCCESS)
 }
@@ -273,17 +266,15 @@ fn verify(flag: Option<&str>) -> Result<ExitCode, String> {
     // An agent can write the policy of the project. Thus `verify` only compares its bytes. The
     // sealed policy decides which files `verify` examines.
     let name = policy::FILE;
-    let mut failed = match policy_bytes()? {
-        Some(bytes) if bytes == policy.as_bytes() => false,
-        Some(_) => {
-            line(&format!("FAIL {name}: the policy changed"));
-            true
-        }
-        None => {
-            line(&format!("FAIL {name}: absent"));
-            true
-        }
+    let difference = match policy_bytes()? {
+        Some(bytes) if bytes == policy.as_bytes() => None,
+        Some(_) => Some("the policy changed"),
+        None => Some("absent"),
     };
+    let mut failed = difference.is_some();
+    if let Some(what) = difference {
+        line(&format!("FAIL {name}: {what}"));
+    }
     let now = manifest::build(&policy::parse(&policy)?, false)?;
     for (path, difference) in manifest::differences(&manifest, &now)? {
         line(&format!("FAIL {path}: {difference}"));

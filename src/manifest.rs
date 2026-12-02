@@ -43,6 +43,8 @@ fn list(path: &str, must_exist: bool, files: &mut Vec<String>) -> Result<(), Str
             break;
         }
     }
+    let wrong =
+        |is: &str, named: &str| Err(format!("`{name}` is {is}, but the policy names {named}."));
     match (kind, path.ends_with('/')) {
         (None, _) if must_exist => {
             return Err("it is not on the disk. A path starts at the project folder.".into());
@@ -50,16 +52,8 @@ fn list(path: &str, must_exist: bool, files: &mut Vec<String>) -> Result<(), Str
         (None, _) => {}
         (Some(true), true) => walk(name, files)?,
         (Some(false), false) => files.push(name.to_string()),
-        (Some(true), false) => {
-            return Err(format!(
-                "`{name}` is a folder, but the policy names a file."
-            ));
-        }
-        (Some(false), true) => {
-            return Err(format!(
-                "`{name}` is not a folder, but the policy names a folder."
-            ));
-        }
+        (Some(true), false) => return wrong("a folder", "a file"),
+        (Some(false), true) => return wrong("not a folder", "a folder"),
     }
     Ok(())
 }
@@ -89,6 +83,8 @@ pub fn is_folder(path: &Path) -> Result<Option<bool>, String> {
 /// same first error.
 fn walk(folder: &str, files: &mut Vec<String>) -> Result<(), String> {
     let read = |e: std::io::Error| format!("cannot read the folder `{folder}`: {e}.");
+    let again = "Run the command again.";
+    let gone = |path: &str| format!("`{path}` went away while zerotrust read `{folder}`. {again}");
     let mut names = Vec::new();
     for entry in fs::read_dir(folder).map_err(read)? {
         names.push(entry.map_err(read)?.file_name());
@@ -109,11 +105,7 @@ fn walk(folder: &str, files: &mut Vec<String>) -> Result<(), String> {
             Some(false) => files.push(path),
             // It was there when zerotrust read the folder. A file that zerotrust did not read
             // is not a pass (SPEC.md, principle 2).
-            None => {
-                return Err(format!(
-                    "`{path}` went away while zerotrust read `{folder}`. Run the command again."
-                ));
-            }
+            None => return Err(gone(&path)),
         }
     }
     Ok(())

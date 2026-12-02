@@ -80,11 +80,8 @@ pub fn newest(anchor: &Path) -> Result<u64, String> {
                 numbers.push(number);
             }
             _ => {
-                let path = entry.path();
-                return Err(format!(
-                    "`{}` is not a seal. zerotrust did not make it. Move it out of the anchor.",
-                    path.display()
-                ));
+                let fix = "zerotrust did not make it. Move it out of the anchor.";
+                return Err(format!("`{}` is not a seal. {fix}", entry.path().display()));
             }
         }
     }
@@ -105,12 +102,8 @@ pub fn begin(anchor: &Path) -> Result<PathBuf, String> {
     let new = anchor.join("new");
     // `create_dir` fails if the folder is there. Thus only one `seal` writes at a time. The
     // folder is not in `seals`. Thus a `seal` that did not end does not stop `verify`.
-    fs::create_dir(&new).map_err(|e| {
-        format!(
-            "cannot make `{}`: {e}. If no other `seal` runs now, delete that folder.",
-            new.display()
-        )
-    })?;
+    let fix = "If no other `seal` runs now, delete that folder.";
+    fs::create_dir(&new).map_err(|e| format!("cannot make `{}`: {e}. {fix}", new.display()))?;
     Ok(new)
 }
 
@@ -138,10 +131,6 @@ pub fn read(anchor: &Path, number: u64, name: &str) -> Result<Vec<u8>, String> {
     let path = anchor.join("seals").join(number.to_string()).join(name);
     // No link in the anchor, as in `newest`. An absent file gives the error below.
     is_folder(&path)?;
-    fs::read(&path).map_err(|e| {
-        format!(
-            "cannot read `{}`: {e}. Seal {number} is not complete.",
-            path.display()
-        )
-    })
+    let end = format!("Seal {number} is not complete.");
+    fs::read(&path).map_err(|e| format!("cannot read `{}`: {e}. {end}", path.display()))
 }

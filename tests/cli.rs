@@ -58,6 +58,172 @@ fn seal(project: &Path, anchor: &Path) -> (i32, String) {
     run(project, &["seal", "--anchor", anchor.to_str().unwrap()])
 }
 
+/// Runs `verify` with the anchor as a flag.
+fn verify(project: &Path, anchor: &Path) -> (i32, String) {
+    run(project, &["verify", "--anchor", anchor.to_str().unwrap()])
+}
+
+/// Makes the Iris project and seals it one time.
+fn sealed_iris_project(name: &str) -> (PathBuf, PathBuf) {
+    let (project, anchor) = iris_project(name);
+    seal(&project, &anchor);
+    (project, anchor)
+}
+
+#[test]
+fn verify_gives_fail_for_the_second_iris_copy_and_names_the_file() {
+    let (project, anchor) = sealed_iris_project("verify_iris");
+    // The second copy has the same size. It differs in lines 35 and 38.
+    fs::copy("tests/data/bezdekIris.data", project.join("data/iris.data")).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 1);
+    assert_eq!(output, "FAIL data/iris.data: changed\n");
+}
+
+#[test]
+fn one_changed_bit_gives_fail() {
+    let (project, anchor) = sealed_iris_project("verify_one_bit");
+    let file = project.join("data/iris.data");
+    let mut bytes = fs::read(&file).unwrap();
+    bytes[2000] ^= 1;
+    fs::write(&file, bytes).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 1);
+    assert_eq!(output, "FAIL data/iris.data: changed\n");
+}
+
+#[test]
+fn a_deleted_file_gives_fail() {
+    let (project, anchor) = sealed_iris_project("verify_deleted");
+    fs::remove_file(project.join("data/iris.data")).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 1);
+    assert_eq!(output, "FAIL data/iris.data: absent\n");
+    // The protected folder is absent also.
+    fs::remove_dir(project.join("data")).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 1);
+    assert_eq!(output, "FAIL data/iris.data: absent\n");
+}
+
+#[test]
+fn a_new_file_in_a_protected_folder_gives_fail() {
+    let (project, anchor) = sealed_iris_project("verify_new_file");
+    fs::write(project.join("data/new.csv"), "").unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 1);
+    assert_eq!(output, "FAIL data/new.csv: new file\n");
+}
+
+#[test]
+fn verify_gives_each_difference_in_byte_order_of_the_path() {
+    let (project, anchor) = iris_project("verify_order");
+    fs::write(project.join("data/a.csv"), "a").unwrap();
+    fs::write(project.join("data/z.csv"), "z").unwrap();
+    seal(&project, &anchor);
+    fs::write(project.join("data/z.csv"), "changed").unwrap();
+    fs::remove_file(project.join("data/a.csv")).unwrap();
+    fs::write(project.join("data/b.csv"), "new").unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 1);
+    let expected = "FAIL data/a.csv: absent\nFAIL data/b.csv: new file\nFAIL data/z.csv: changed\n";
+    assert_eq!(output, expected);
+}
+
+/// Item 2 has no signature. Thus `verify` cannot give PASS: no difference is an ERROR.
+#[test]
+fn no_difference_is_an_error_and_never_a_pass() {
+    let (project, anchor) = iris_project("verify_no_seal");
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("no seal"),
+        "{output}"
+    );
+    seal(&project, &anchor);
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("no signature"),
+        "{output}"
+    );
+    assert!(!output.contains("PASS"), "{output}");
+}
+
+#[test]
+fn a_changed_policy_gives_fail_and_the_line_names_the_policy() {
+    let (project, anchor) = sealed_iris_project("verify_policy");
+    let policy = project.join("zerotrust.yaml");
+    fs::write(&policy, format!("{IRIS_POLICY}# One more line.\n")).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 1);
+    assert_eq!(output, "FAIL zerotrust.yaml: the policy changed\n");
+    // An agent takes the data out of the policy and changes the data. The sealed policy
+    // decides which files `verify` examines. Thus the change of the data is found.
+    fs::write(
+        &policy,
+        "version: 1\nprotected:\n  zerotrust.yaml: immutable\n",
+    )
+    .unwrap();
+    fs::copy("tests/data/bezdekIris.data", project.join("data/iris.data")).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 1);
+    assert_eq!(
+        output,
+        "FAIL zerotrust.yaml: the policy changed\nFAIL data/iris.data: changed\n"
+    );
+    fs::remove_file(&policy).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 1);
+    assert_eq!(
+        output,
+        "FAIL zerotrust.yaml: absent\nFAIL data/iris.data: changed\n"
+    );
+}
+
+#[test]
+fn verify_uses_the_newest_seal() {
+    let (project, anchor) = sealed_iris_project("verify_two_seals");
+    fs::copy("tests/data/bezdekIris.data", project.join("data/iris.data")).unwrap();
+    seal(&project, &anchor);
+    assert!(anchor.join("seals/1").is_dir() && anchor.join("seals/2").is_dir());
+    // The project is in the state of seal 2: no difference. The line names seal 2.
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.contains("seal 2") && output.contains("no signature"),
+        "{output}"
+    );
+    // The data of seal 1 comes back. It is not the newest seal: FAIL.
+    fs::copy("tests/data/iris.data", project.join("data/iris.data")).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 1);
+    assert_eq!(output, "FAIL data/iris.data: changed\n");
+}
+
+/// A check that cannot finish is an ERROR, also when a difference was found before.
+#[cfg(unix)]
+#[test]
+fn a_fail_and_an_error_together_give_error() {
+    let (project, anchor) = sealed_iris_project("verify_fail_and_error");
+    std::os::unix::fs::symlink("iris.data", project.join("data/link")).unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 2);
+    assert!(
+        output.starts_with("ERROR ") && output.contains("symbolic link"),
+        "{output}"
+    );
+    fs::write(project.join("zerotrust.yaml"), "a different policy").unwrap();
+    let (status, output) = verify(&project, &anchor);
+    assert_eq!(status, 2);
+    let (first, second) = output.split_once('\n').unwrap();
+    assert_eq!(first, "FAIL zerotrust.yaml: the policy changed");
+    assert!(
+        second.starts_with("ERROR ") && second.contains("symbolic link"),
+        "{output}"
+    );
+}
+
 /// Runs `seal` in a new project that has only a policy with this text.
 fn seal_policy(name: &str, text: &str) -> (i32, String) {
     let project = folder(name);

@@ -90,3 +90,14 @@ pub fn add(anchor: &Path, files: &[(&str, &[u8])]) -> Result<u64, String> {
     })?;
     Ok(number)
 }
+
+/// Reads one file of a seal as text.
+pub fn read(anchor: &Path, number: u64, name: &str) -> Result<String, String> {
+    let path = anchor.join("seals").join(number.to_string()).join(name);
+    fs::read_to_string(&path).map_err(|e| {
+        format!(
+            "cannot read `{}`: {e}. Seal {number} is not complete.",
+            path.display()
+        )
+    })
+}

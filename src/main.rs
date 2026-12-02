@@ -11,6 +11,8 @@ use std::process::ExitCode;
 /// The exit status when zerotrust did not finish its work (SPEC.md, "Verdict": ERROR).
 /// Status 0 is only for checks that ran and passed (SPEC.md, principle 2).
 const ERROR: u8 = 2;
+/// The exit status when zerotrust found a change that the rules do not permit: FAIL.
+const FAIL: u8 = 1;
 
 /// The first policy. It protects nothing: the owner must name the paths.
 const FIRST_POLICY: &str = "\
@@ -29,30 +31,26 @@ fn main() -> ExitCode {
     let result = match args[..] {
         ["--version"] => {
             println!("zerotrust {}", env!("CARGO_PKG_VERSION"));
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
         ["init"] => init(),
         ["seal"] => seal(None),
         ["seal", "--anchor", folder] => seal(Some(folder)),
-        ["verify"] | ["verify", "--anchor", _] => {
-            Err("`verify` is not built yet. No check ran.".into())
-        }
+        ["verify"] => verify(None),
+        ["verify", "--anchor", folder] => verify(Some(folder)),
         _ => Err(
             "Use: zerotrust <init | seal | verify | --version> [--anchor <folder>]. See SPEC.md."
                 .into(),
         ),
     };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            println!("ERROR {message}");
-            ExitCode::from(ERROR)
-        }
-    }
+    result.unwrap_or_else(|message| {
+        println!("ERROR {message}");
+        ExitCode::from(ERROR)
+    })
 }
 
 /// Writes the first policy file. It does not replace a file: the owner wrote that one.
-fn init() -> Result<(), String> {
+fn init() -> Result<ExitCode, String> {
     let name = policy::FILE;
     let mut file = fs::OpenOptions::new()
         .write(true)
@@ -69,7 +67,7 @@ fn init() -> Result<(), String> {
         ));
     }
     println!("{name} is ready. Add the protected paths, then run `zerotrust seal`.");
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Reads the policy of the project. Gives its bytes and its protected paths.
@@ -84,10 +82,10 @@ fn read_policy() -> Result<(Vec<u8>, Vec<String>), String> {
 }
 
 /// Adds the next seal to the anchor: a copy of the policy, and the manifest of the data.
-fn seal(flag: Option<&str>) -> Result<(), String> {
+fn seal(flag: Option<&str>) -> Result<ExitCode, String> {
     let (policy, paths) = read_policy()?;
     let anchor = anchor::find(flag)?;
-    let manifest = manifest::build(&paths)?;
+    let manifest = manifest::build(&paths, true)?;
     let files = [
         ("policy", policy.as_slice()),
         ("manifest", manifest.as_bytes()),
@@ -102,5 +100,43 @@ fn seal(flag: Option<&str>) -> Result<(), String> {
     );
     Err(format!(
         "seal {number} has no signature. The signature is not built yet."
+    ))
+}
+
+/// Compares the project with the newest seal of the anchor. Prints one line for each difference.
+fn verify(flag: Option<&str>) -> Result<ExitCode, String> {
+    let anchor = anchor::find(flag)?;
+    let number = anchor::newest(&anchor)?;
+    if number == 0 {
+        return Err("the anchor has no seal. Run `zerotrust seal` first.".into());
+    }
+    let policy = anchor::read(&anchor, number, "policy")?;
+    let manifest = anchor::read(&anchor, number, "manifest")?;
+    // An agent can write the policy of the project. Thus `verify` only compares its bytes. The
+    // sealed policy decides which files `verify` examines.
+    let name = policy::FILE;
+    let mut failed = match fs::read(name) {
+        Ok(bytes) if bytes == policy.as_bytes() => false,
+        Ok(_) => {
+            println!("FAIL {name}: the policy changed");
+            true
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            println!("FAIL {name}: absent");
+            true
+        }
+        Err(e) => return Err(format!("cannot read {name}: {e}.")),
+    };
+    let now = manifest::build(&policy::parse(&policy)?, false)?;
+    for (path, difference) in manifest::differences(&manifest, &now)? {
+        println!("FAIL {path}: {difference}");
+        failed = true;
+    }
+    if failed {
+        return Ok(ExitCode::from(FAIL));
+    }
+    // No line of a check that did not finish has the word of the good verdict in it.
+    Err(format!(
+        "seal {number} has no signature, and the signature check is not built yet. zerotrust found no difference, but it cannot give a verdict."
     ))
 }

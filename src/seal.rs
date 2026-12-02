@@ -1,0 +1,188 @@
+//! The seal: the signature of the owner (SPEC.md, "Words" and decisions 3 and 4).
+//! The key is an Ed25519 SSH key. `ssh-keygen` makes the signature. zerotrust reads the
+//! public key and does the signature check in its own code.
+
+use ed25519_compact::{PublicKey, Signature};
+use sha2::{Digest, Sha256, Sha512};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// The namespace of the signature. A signature that the owner made for a different purpose
+/// has a different namespace, and it is not a seal.
+const NAMESPACE: &str = "zerotrust-seal";
+
+/// The two marks of a seal file, as `ssh-keygen` writes them.
+const BEGIN: &str = "-----BEGIN SSH SIGNATURE-----\n";
+const END: &str = "-----END SSH SIGNATURE-----\n";
+
+const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// The start of the blob of an Ed25519 public key: the length and the name of the type, and
+/// the length of the key. The 32 bytes of the key come after it.
+const KEY_START: &[u8] = b"\0\0\0\x0bssh-ed25519\0\0\0\x20";
+
+/// Gives bytes as base64 with no padding.
+pub fn encode(bytes: &[u8]) -> String {
+    let mut text = String::new();
+    for part in bytes.chunks(3) {
+        let bits = part
+            .iter()
+            .fold(0, |bits, byte| (bits << 8) | u32::from(*byte));
+        let bits = bits << (8 * (3 - part.len()));
+        for index in 0..=part.len() {
+            text.push(ALPHABET[(bits >> (18 - 6 * index)) as usize & 63] as char);
+        }
+    }
+    text
+}
+
+/// Reads base64, with full padding or with none. Gives `None` for each other text.
+pub fn decode(text: &str) -> Option<Vec<u8>> {
+    let body = text.trim_end_matches('=');
+    if text.len() != body.len() && text.len() != body.len().div_ceil(4) * 4 {
+        return None;
+    }
+    let (mut bytes, mut bits, mut count) = (Vec::new(), 0u32, 0);
+    for sign in body.bytes() {
+        bits = (bits << 6) | ALPHABET.iter().position(|other| *other == sign)? as u32;
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            bytes.push((bits >> count) as u8);
+        }
+    }
+    // Only the text that `encode` gives is accepted. Thus each text has one meaning.
+    (encode(&bytes) == body).then_some(bytes)
+}
+
+/// Reads the text of a public key file: one line with `ssh-ed25519`, the key in base64, and
+/// possibly a comment. Gives the blob of the key, or `None` for each other text.
+pub fn key(text: &str) -> Option<Vec<u8>> {
+    let line = text.strip_suffix('\n').unwrap_or(text);
+    let mut fields = line.split(' ');
+    let blob = match (fields.next(), fields.next()) {
+        (Some("ssh-ed25519"), Some(base64)) if !line.contains('\n') => decode(base64)?,
+        _ => return None,
+    };
+    (blob.len() == KEY_START.len() + 32 && blob.starts_with(KEY_START)).then_some(blob)
+}
+
+/// Gives the line of the file `key.pub`: the type and the key. It has no comment, because a
+/// comment often names a person and a computer.
+pub fn key_line(blob: &[u8]) -> String {
+    format!("ssh-ed25519 {}\n", encode(blob))
+}
+
+/// Gives the fingerprint of a key in the form that `ssh-keygen -l` shows (SPEC.md, decision 4).
+pub fn fingerprint(blob: &[u8]) -> String {
+    format!("SHA256:{}", encode(&Sha256::digest(blob)))
+}
+
+/// Gives the SHA-256 of bytes as 64 hex characters.
+pub fn sha256(bytes: &[u8]) -> String {
+    let mut hex = String::new();
+    for byte in Sha256::digest(bytes) {
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    hex
+}
+
+/// Gives the text that the owner signs for one seal. The number is in the text. Thus an agent
+/// cannot give an old seal a new number. The hash of the seal file before it is in the text:
+/// it joins each seal to the one before it. `verify` examines the newest seal only, not the
+/// seals before it. The text is not a file: `verify` makes it again.
+pub fn text(number: u64, policy: &[u8], manifest: &[u8], before: Option<&[u8]>) -> String {
+    let (policy, manifest) = (sha256(policy), sha256(manifest));
+    let before = before.map_or("none".to_string(), sha256);
+    format!(
+        "zerotrust seal 1\nnumber {number}\npolicy {policy}\nmanifest {manifest}\nbefore {before}\n"
+    )
+}
+
+/// Finds `ssh-keygen` in the PATH, as a shell does. An agent can write the project. Thus a
+/// program that is in the project is not run: it would get the key file and the passphrase.
+fn program() -> Result<PathBuf, String> {
+    let name = format!("ssh-keygen{}", std::env::consts::EXE_SUFFIX);
+    let folders = std::env::var_os("PATH").unwrap_or_default();
+    let mut files = std::env::split_paths(&folders).map(|folder| folder.join(&name));
+    let found = files.find(|file| file.is_file());
+    let real = found.and_then(|file| std::fs::canonicalize(file).ok());
+    let file = real.ok_or("cannot find `ssh-keygen` in the PATH. Install OpenSSH.")?;
+    if std::fs::canonicalize(".").is_ok_and(|project| !file.starts_with(project)) {
+        return Ok(file);
+    }
+    Err(format!(
+        "the `ssh-keygen` of the PATH is in the project: `{}`. An agent can write it. Take that folder out of the PATH.",
+        file.display()
+    ))
+}
+
+/// Makes the signature of a text file with `ssh-keygen`, and gives the bytes of the signature.
+/// `ssh-keygen` reads the key file and asks for the passphrase. zerotrust does not read it.
+pub fn sign(file: &Path, key_file: &str) -> Result<Vec<u8>, String> {
+    // No option for the hash: `sha512` is the default of each `ssh-keygen` that can sign, and
+    // an old one does not know the option. The check of `seal` finds a different hash.
+    let options = ["-q", "-Y", "sign", "-n", NAMESPACE];
+    // The output of `ssh-keygen` is not the output of zerotrust. Its messages go to the
+    // standard error.
+    let mut command = Command::new(program()?);
+    command.args(options).args(["-f", key_file]).arg(file);
+    let status = command.stdout(Stdio::null()).status();
+    let status = status.map_err(|e| format!("cannot run `ssh-keygen`: {e}. Install OpenSSH."))?;
+    if !status.success() {
+        let fix = "Read its message, and give the key of the owner with `--key`.";
+        return Err(format!("`ssh-keygen` did not sign. {fix}"));
+    }
+    let signature = file.with_extension("sig");
+    std::fs::read(&signature).map_err(|e| format!("cannot read the new signature: {e}."))
+}
+
+/// Adds bytes as one string of SSH: the length in 4 bytes, and then the bytes.
+fn put(to: &mut Vec<u8>, bytes: &[u8]) {
+    to.extend((bytes.len() as u32).to_be_bytes());
+    to.extend(bytes);
+}
+
+/// Says if a seal file is the signature of this key for this text. The key is the key of the
+/// anchor. zerotrust does not use the key that is in the seal (SPEC.md, decision 4).
+pub fn is_good(seal: &[u8], key: &[u8], text: &str) -> bool {
+    // A seal has one form: these bytes, and then the 64 bytes of the signature. zerotrust
+    // makes these bytes from the key of the anchor and compares. It reads no field of the seal.
+    let mut start = b"SSHSIG\0\0\0\x01".to_vec();
+    put(&mut start, key);
+    put(&mut start, NAMESPACE.as_bytes());
+    put(&mut start, b"");
+    put(&mut start, b"sha512");
+    start.extend(b"\0\0\0\x53\0\0\0\x0bssh-ed25519\0\0\0\x40");
+    // `ssh-keygen` does not sign the text. It signs these bytes, with the hash of the text.
+    let mut signed = b"SSHSIG".to_vec();
+    put(&mut signed, NAMESPACE.as_bytes());
+    put(&mut signed, b"");
+    put(&mut signed, b"sha512");
+    put(&mut signed, &Sha512::digest(text));
+    let check = || {
+        let bytes = bytes_of(seal)?;
+        let signature = Signature::from_slice(bytes.strip_prefix(start.as_slice())?).ok()?;
+        let key = PublicKey::from_slice(key.strip_prefix(KEY_START)?).ok()?;
+        key.verify(&signed, &signature).ok()
+    };
+    check().is_some()
+}
+
+/// Gives the bytes of a seal file. Gives `None` if the file is not in the one form that
+/// `ssh-keygen` writes: the two marks, and lines of 70 signs of base64 with padding.
+fn bytes_of(seal: &[u8]) -> Option<Vec<u8>> {
+    let seal = std::str::from_utf8(seal).ok()?;
+    let body = seal.strip_prefix(BEGIN)?.strip_suffix(END)?;
+    let bytes = decode(&body.replace('\n', ""))?;
+    let mut base64 = encode(&bytes);
+    base64.push_str(&"=".repeat((4 - base64.len() % 4) % 4));
+    let mut lines = String::new();
+    for (index, sign) in base64.chars().enumerate() {
+        lines.push(sign);
+        if index % 70 == 69 || index + 1 == base64.len() {
+            lines.push('\n');
+        }
+    }
+    (lines == body).then_some(bytes)
+}

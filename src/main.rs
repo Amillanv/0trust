@@ -3,6 +3,7 @@
 mod anchor;
 mod manifest;
 mod policy;
+mod seal;
 
 use std::fs;
 use std::io::Write;
@@ -58,41 +59,77 @@ fn command() -> Result<ExitCode, String> {
         .collect::<Result<_, _>>()
         .map_err(|_| "an argument is not UTF-8 text. Give a path that is UTF-8 text.")?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    match args[..] {
-        ["--version"] => {
+    let (name, rest) = args.split_first().unwrap_or((&"", &[]));
+    match (*name, flags(rest)) {
+        ("--version", _) if rest.is_empty() => {
             println!("zerotrust {}", env!("CARGO_PKG_VERSION"));
             Ok(ExitCode::SUCCESS)
         }
-        ["init"] => init(),
-        ["seal"] => seal(None),
-        ["seal", "--anchor", folder] => seal(Some(folder)),
-        ["verify"] => verify(None),
-        ["verify", "--anchor", folder] => verify(Some(folder)),
-        _ => Err(
-            "Use: zerotrust <init | seal | verify | --version> [--anchor <folder>]. See SPEC.md."
-                .into(),
-        ),
+        ("init", Some((None, None))) => init(),
+        ("init", Some((anchor, Some(key)))) => init_key(anchor, key),
+        ("seal", Some((anchor, Some(key)))) => seal(anchor, key),
+        ("seal", Some((_, None))) => Err("`seal` needs `--key <key file>`: the owner signs each seal.".into()),
+        ("verify", Some((anchor, None))) => verify(anchor),
+        _ => Err("Use: zerotrust <init | seal | verify | --version> [--anchor <folder>] [--key <file>]. See SPEC.md.".into()),
     }
+}
+
+/// Reads the flags after the command: `--anchor <folder>` and `--key <file>`, each one time
+/// at the most, in each order. Gives `None` for each other argument.
+fn flags<'a>(args: &[&'a str]) -> Option<(Option<&'a str>, Option<&'a str>)> {
+    let (mut anchor, mut key) = (None, None);
+    for pair in args.chunks(2) {
+        match pair {
+            ["--anchor", value] if anchor.is_none() => anchor = Some(*value),
+            ["--key", value] if key.is_none() => key = Some(*value),
+            _ => return None,
+        }
+    }
+    Some((anchor, key))
+}
+
+/// Writes a new file. It does not replace a file that is there. Then it does the check of
+/// `init`: the file on the disk is the file that it wrote.
+fn write_new(path: &Path, text: &str) -> Result<(), String> {
+    let name = path.display();
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| format!("cannot make `{name}`: {e}. `init` does not replace a file."))?;
+    let written = file.write_all(text.as_bytes());
+    drop(file);
+    if written.is_err() || fs::read_to_string(path).ok().as_deref() != Some(text) {
+        return Err(format!(
+            "`{name}` is not what `init` wrote. Delete it and run `init` again."
+        ));
+    }
+    Ok(())
 }
 
 /// Writes the first policy file. It does not replace a file: the owner wrote that one.
 fn init() -> Result<ExitCode, String> {
     let name = policy::FILE;
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(name)
-        .map_err(|e| format!("cannot make {name}: {e}. zerotrust does not replace a policy."))?;
-    file.write_all(FIRST_POLICY.as_bytes())
-        .map_err(|e| format!("cannot write {name}: {e}. Delete the file and run `init` again."))?;
-    drop(file);
-    // The check of `init`: the file on the disk is the file that it wrote.
-    if fs::read(name).ok().as_deref() != Some(FIRST_POLICY.as_bytes()) {
-        return Err(format!(
-            "{name} is not what `init` wrote. Delete it and run `init` again."
-        ));
-    }
-    println!("{name} is ready. Add the protected paths, then run `zerotrust seal`.");
+    write_new(Path::new(name), FIRST_POLICY)?;
+    let next = "zerotrust init --anchor <folder> --key <public key file>";
+    println!("{name} is ready. Name the protected paths in it. The next step is `{next}`.");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Puts the public key of the owner into the anchor. It does not replace a key: who can
+/// replace the key of the anchor can make each seal.
+fn init_key(flag: Option<&str>, file: &str) -> Result<ExitCode, String> {
+    let anchor = anchor::find(flag)?;
+    let text =
+        fs::read_to_string(file).map_err(|e| format!("cannot read the key file `{file}`: {e}."))?;
+    // The message shows nothing of the file: the owner can give a private key by accident.
+    let blob = seal::key(&text).ok_or_else(|| {
+        format!("`{file}` is not one Ed25519 public key. Give the file with `.pub` at the end: one line that starts with `ssh-ed25519`.")
+    })?;
+    write_new(&anchor.join(anchor::KEY), &seal::key_line(&blob))?;
+    let fingerprint = seal::fingerprint(&blob);
+    let next = "zerotrust seal --anchor <folder> --key <key file>";
+    println!("key.pub is in the anchor. The next step is `{next}`. Fingerprint: {fingerprint}");
     Ok(ExitCode::SUCCESS)
 }
 
@@ -107,48 +144,132 @@ fn policy_bytes() -> Result<Option<Vec<u8>>, String> {
     Ok(Some(bytes))
 }
 
-/// Reads the policy of the project. Gives its bytes and its protected paths.
-fn read_policy() -> Result<(Vec<u8>, Vec<String>), String> {
+/// Reads the policy of the project. Gives its text and its protected paths.
+fn read_policy() -> Result<(String, Vec<String>), String> {
     let name = policy::FILE;
     let bytes = policy_bytes()?
         .ok_or_else(|| format!("{name} is absent. Run `zerotrust init` in the project."))?;
-    let text = std::str::from_utf8(&bytes)
+    let text = String::from_utf8(bytes)
         .map_err(|_| format!("{name} is not UTF-8 text. Write it again as plain text."))?;
-    let paths = policy::parse(text)?;
-    Ok((bytes, paths))
+    let paths = policy::parse(&text)?;
+    Ok((text, paths))
 }
 
-/// Adds the next seal to the anchor: a copy of the policy, and the manifest of the data.
-fn seal(flag: Option<&str>) -> Result<ExitCode, String> {
+/// Adds the next seal to the anchor: a copy of the policy, the manifest of the data, and the
+/// signature of the owner.
+fn seal(flag: Option<&str>, key_file: &str) -> Result<ExitCode, String> {
     let (policy, paths) = read_policy()?;
     let anchor = anchor::find(flag)?;
-    let manifest = manifest::build(&paths, true)?;
-    let files = [
-        ("policy", policy.as_slice()),
-        ("manifest", manifest.as_bytes()),
-    ];
-    let number = anchor::add(&anchor, &files)?;
-    let count = manifest
-        .lines()
-        .filter(|line| line.starts_with("file "))
-        .count();
-    println!(
-        "seal {number} is in the anchor: the policy and the manifest. Protected files: {count}."
-    );
-    Err(format!(
-        "seal {number} has no signature. The signature is not built yet."
-    ))
+    let key = anchor_key(&anchor)?;
+    // The work folder comes first: it is the lock. Thus the number, the files, and the
+    // signature are from one `seal`. An error deletes the folder, and the anchor has no change.
+    let new = anchor::begin(&anchor)?;
+    let result = sign(&anchor, &new, &policy, &paths, &key, key_file);
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&new);
+    }
+    result
 }
 
-/// Compares the project with the newest seal of the anchor. Prints one line for each difference.
+/// Makes the three files of the next seal in the work folder. It gives the folder its number
+/// only after the check of `seal`: the new seal is good for the key of the anchor.
+fn sign(
+    anchor: &Path,
+    new: &Path,
+    policy: &str,
+    paths: &[String],
+    key: &[u8],
+    key_file: &str,
+) -> Result<ExitCode, String> {
+    let number = anchor::newest(anchor)? + 1;
+    // The owner signs the hash of the newest seal. Thus that seal must be good now: if not,
+    // the new seal joins a seal that was changed.
+    let before = match number {
+        1 => None,
+        _ if read_seal(anchor, number - 1, key)?.is_none() => {
+            return Err(format!(
+                "zerotrust added no seal: seal {} of the anchor is not good for the key of the anchor. Get the anchor back from a copy, or make a new anchor.",
+                number - 1
+            ));
+        }
+        _ => Some(anchor::read(anchor, number - 1, "seal")?),
+    };
+    let manifest = manifest::build(paths, true)?;
+    let text = seal::text(
+        number,
+        policy.as_bytes(),
+        manifest.as_bytes(),
+        before.as_deref(),
+    );
+    let fail = |e: std::io::Error| format!("cannot write seal {number} into the anchor: {e}.");
+    for (name, content) in [("policy", policy), ("manifest", &manifest), ("text", &text)] {
+        fs::write(new.join(name), content).map_err(fail)?;
+    }
+    let signature = seal::sign(&new.join("text"), key_file)?;
+    let fingerprint = seal::fingerprint(key);
+    if !seal::is_good(&signature, key, &text) {
+        return Err(format!(
+            "zerotrust added no seal: the signature from `{key_file}` is not from the key of the anchor. Give the key with the fingerprint {fingerprint}."
+        ));
+    }
+    fs::remove_file(new.join("text")).map_err(fail)?;
+    fs::rename(new.join("text.sig"), new.join("seal")).map_err(fail)?;
+    anchor::finish(anchor, new, number).map_err(fail)?;
+    let count = manifest.matches("\nfile ").count();
+    println!("seal {number} is in the anchor. Protected files: {count}. Key: {fingerprint}");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Reads the public key of the owner from the anchor. Gives the blob of the key.
+fn anchor_key(anchor: &Path) -> Result<Vec<u8>, String> {
+    let text = anchor::key(anchor)?;
+    // The file must be the file that `init` wrote, byte for byte.
+    let blob = seal::key(&text).filter(|blob| seal::key_line(blob) == text);
+    blob.ok_or_else(|| {
+        "the file `key.pub` of the anchor is not a key that `init` wrote. Get the anchor back from a copy.".into()
+    })
+}
+
+/// The bytes of the policy and of the manifest of a seal, or `None` for a seal with a
+/// signature that is not good.
+type Sealed = Option<(Vec<u8>, Vec<u8>)>;
+
+/// Reads one seal and examines its signature for the key, on the bytes as they are.
+fn read_seal(anchor: &Path, number: u64, key: &[u8]) -> Result<Sealed, String> {
+    let policy = anchor::read(anchor, number, "policy")?;
+    let manifest = anchor::read(anchor, number, "manifest")?;
+    let signature = anchor::read(anchor, number, "seal")?;
+    let before = match number {
+        1 => None,
+        _ => Some(anchor::read(anchor, number - 1, "seal")?),
+    };
+    let text = seal::text(number, &policy, &manifest, before.as_deref());
+    Ok(seal::is_good(&signature, key, &text).then_some((policy, manifest)))
+}
+
+/// Examines the newest seal of the anchor, and then compares the project with it. Prints one
+/// line for each difference, or the one line of the good verdict.
 fn verify(flag: Option<&str>) -> Result<ExitCode, String> {
     let anchor = anchor::find(flag)?;
     let number = anchor::newest(&anchor)?;
     if number == 0 {
         return Err("the anchor has no seal. Run `zerotrust seal` first.".into());
     }
-    let policy = anchor::read(&anchor, number, "policy")?;
-    let manifest = anchor::read(&anchor, number, "manifest")?;
+    let key = anchor_key(&anchor)?;
+    // The signature comes first. If it is not good, the policy and the manifest of the seal
+    // are not from the owner: zerotrust does not read them as text, and it does not compare
+    // the data with them.
+    let Some((policy, manifest)) = read_seal(&anchor, number, &key)? else {
+        line(&format!(
+            "FAIL seal {number}: the signature is not good for the key of the anchor"
+        ));
+        return Ok(ExitCode::from(FAIL));
+    };
+    let as_text = |bytes: Vec<u8>, name: &str| {
+        String::from_utf8(bytes)
+            .map_err(|_| format!("the {name} of seal {number} is not UTF-8 text. Make a new seal."))
+    };
+    let (policy, manifest) = (as_text(policy, "policy")?, as_text(manifest, "manifest")?);
     // An agent can write the policy of the project. Thus `verify` only compares its bytes. The
     // sealed policy decides which files `verify` examines.
     let name = policy::FILE;
@@ -171,8 +292,6 @@ fn verify(flag: Option<&str>) -> Result<ExitCode, String> {
     if failed {
         return Ok(ExitCode::from(FAIL));
     }
-    // No line of a check that did not finish has the word of the good verdict in it.
-    Err(format!(
-        "seal {number} has no signature, and the signature check is not built yet. zerotrust found no difference, but it cannot give a verdict."
-    ))
+    line(&format!("PASS seal {number} {}", seal::fingerprint(&key)));
+    Ok(ExitCode::SUCCESS)
 }

@@ -12,9 +12,9 @@ zerotrust is an attempt to build a framework that separates those responsibiliti
 
 ## Status
 
-Stage 1, not complete. `init`, `seal`, and `verify` exist. `verify` finds a file that changed,
-a file that is absent, and a new file, and it gives `FAIL`. It cannot give `PASS`: the signature
-of a seal is not built yet. Do not use it to protect data.
+Stage 1, not complete. `init`, `seal`, and `verify` work: the owner signs a seal, and `verify`
+gives `PASS`, `FAIL`, or `ERROR`. Not built: zerotrust uses one processor, and its speed is not
+measured. The code is new. Only the owner and AI reviews examined it.
 
 [SPEC.md](SPEC.md) gives the purpose, the principles, the stages, and the limits.
 
@@ -29,6 +29,39 @@ software from other people. Install zerotrust from this repository:
 To build from a clone, run `cargo build --release`. The program is `target/release/zerotrust`.
 
 The package, the repository, and the command have one name: `zerotrust`.
+
+## Use
+
+The owner does these steps. zerotrust needs `ssh-keygen` from OpenSSH to sign.
+An agent must not be able to write the anchor or to read the signing key.
+
+1. Make a folder for the anchor, outside the project. Use its real path, with no symbolic link.
+2. In the project, make the policy. Then name the protected paths in `zerotrust.yaml`:
+
+       zerotrust init
+
+3. Put your public key into the anchor. The key is an Ed25519 SSH key with a passphrase:
+
+       zerotrust init --anchor <anchor> --key ~/.ssh/id_ed25519.pub
+
+4. Make a seal. `ssh-keygen` asks for your passphrase. zerotrust does not read the key file:
+
+       zerotrust seal --anchor <anchor> --key ~/.ssh/id_ed25519
+
+5. Examine the project at each later time:
+
+       zerotrust verify --anchor <anchor>
+
+| First word of the output | Status | Meaning |
+|---|---|---|
+| `PASS` | 0 | The policy and the protected files agree with the newest seal. The line shows the number of the seal and the fingerprint of the key. |
+| `FAIL` | 1 | One line for each difference, or one line for a seal that is not from the key of the anchor. |
+| `ERROR` | 2 | The check is not complete. The line says what to do. |
+
+- The fingerprint in the `PASS` line is the fingerprint that `ssh-keygen -l -f <public key>` shows.
+- After a change that you approve, run `seal` again. `verify` uses the newest seal.
+- The variable `ZEROTRUST_ANCHOR` can give the anchor in place of `--anchor`.
+- A program that reads the verdict uses the status, not the text.
 
 ## How this repository protects itself
 

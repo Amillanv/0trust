@@ -102,7 +102,9 @@ pub fn text(number: u64, policy: &str, manifest: &str, before: Option<&str>) -> 
 /// Makes the signature of a text file with `ssh-keygen`, and gives the text of the signature.
 /// `ssh-keygen` reads the key file and asks for the passphrase. zerotrust does not read it.
 pub fn sign(file: &Path, key_file: &str) -> Result<String, String> {
-    let options = ["-q", "-Y", "sign", "-O", "hashalg=sha512", "-n", NAMESPACE];
+    // No option for the hash: `sha512` is the default of each `ssh-keygen` that can sign, and
+    // an old one does not know the option. The check of `seal` finds a different hash.
+    let options = ["-q", "-Y", "sign", "-n", NAMESPACE];
     // The output of `ssh-keygen` is not the output of zerotrust. Its messages go to the
     // standard error.
     let mut command = Command::new("ssh-keygen");

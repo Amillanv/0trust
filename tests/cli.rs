@@ -1825,3 +1825,24 @@ fn a_sealed_size_that_differs_with_the_same_hash_gives_the_two_sizes_and_no_bloc
     let line = "FAIL data/iris.data: changed, size 4552 to 4551\n";
     assert_eq!(verify(&project, &anchor), (1, line.to_string()));
 }
+
+/// A line shows 8 ranges at the most. Thus the text after the path has a limit. For more
+/// ranges, the line gives the number of the ranges that it does not show.
+#[test]
+fn more_ranges_than_the_maximum_gives_the_number_of_the_other_ranges() {
+    let (project, anchor, bytes) = sealed_blocks_project("blocks_maximum", 24);
+    let cases = [
+        // Each second block changes: blocks 1, 3, and so on. 8 ranges is the maximum.
+        (8, "blocks 1, 3, 5, 7, 9, 11, 13, 15"),
+        (9, "blocks 1, 3, 5, 7, 9, 11, 13, 15, and 1 more range"),
+        (12, "blocks 1, 3, 5, 7, 9, 11, 13, 15, and 4 more ranges"),
+    ];
+    for (ranges, what) in cases {
+        let mut changed = bytes.clone();
+        for range in 0..ranges {
+            changed[2 * range * BLOCK] ^= 1;
+        }
+        let fail = (1, format!("FAIL data/big.bin: changed, {what}\n"));
+        assert_eq!(verify_big(&project, &anchor, &changed), fail);
+    }
+}

@@ -210,6 +210,9 @@ pub fn differences<'a>(sealed: &'a str, now: &'a str) -> Result<Vec<(&'a str, St
     Ok(lines)
 }
 
+/// The maximum number of ranges in one line. Thus the text after the path has a limit.
+const RANGES: usize = 8;
+
 /// Says how a file changed: the two sizes if they differ, and the blocks that differ, as
 /// ranges. Each record is the size and the hashes of the file. One hash line is one block, and
 /// the first block is block 1. A block differs if its hash differs, or if only one of the two
@@ -240,7 +243,12 @@ fn changed(sealed: (&str, &str), now: (&str, &str)) -> String {
         true => first.to_string(),
         false => format!("{first}-{last}"),
     };
-    let shown: Vec<String> = ranges.iter().map(show).collect();
+    let mut shown: Vec<String> = ranges.iter().take(RANGES).map(show).collect();
+    if ranges.len() > RANGES {
+        let more = ranges.len() - RANGES;
+        let word = if more == 1 { "range" } else { "ranges" };
+        shown.push(format!("and {more} more {word}"));
+    }
     if !shown.is_empty() {
         text.push_str(&format!(", {word} {}", shown.join(", ")));
     }

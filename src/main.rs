@@ -241,9 +241,11 @@ fn show_differences(
         .map_err(|_| cannot("in the form that this program writes"))?;
     let policy_changed = sealed_policy != policy.as_bytes();
     let count = differences.len() + usize::from(policy_changed);
-    // With no difference, the owner can sign also. The line says what such a seal does.
+    // With no difference, the owner can sign also. The line says what such a seal has.
     let what = match count {
-        0 => "no difference. A new seal changes only the number.".to_string(),
+        0 => format!(
+            "no difference. Seal {number} has the same policy and the same files as seal {before}."
+        ),
         1 => "1 difference".to_string(),
         _ => format!("{count} differences"),
     };

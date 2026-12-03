@@ -132,6 +132,10 @@ pub fn sign(text: &str, key_file: &str) -> Result<Vec<u8>, String> {
     let mut command = Command::new(program()?);
     command.args(options).args(["-f", key_file]);
     command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    // With this variable, `ssh-keygen` lets an `ssh-agent` sign, and it asks for no
+    // passphrase. Without it, `ssh-keygen` must open the key file: the passphrase of the
+    // owner is the approval of the block that `seal` showed.
+    command.env_remove("SSH_AUTH_SOCK");
     let cannot = |e: std::io::Error| format!("cannot run `ssh-keygen`: {e}. Install OpenSSH.");
     let mut child = command.spawn().map_err(cannot)?;
     // The input closes after the text. Thus `ssh-keygen` knows that the text is complete.

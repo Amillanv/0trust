@@ -71,12 +71,18 @@ On ARM, the hashes do not use the SHA-256 hardware of the processor yet.
 ## Install
 
 zerotrust is not on crates.io and not on PyPI. The packages with that name there are different
-software from other people. Install zerotrust from this repository:
+software from other people. Install zerotrust from a clone of this repository:
 
-    cargo install --locked --git https://github.com/Amillanv/zerotrust
+    git clone https://github.com/Amillanv/zerotrust
+    cargo install --locked --path zerotrust
     zerotrust --version
 
-To build from a clone, run `cargo build --release`. The program is `target/release/zerotrust`.
+If the shell does not find `zerotrust`, add `~/.cargo/bin` to the PATH. `cargo install --git` does
+not work for this repository. The repository uses the SHA-256 object format of git, and `cargo`
+1.85 cannot read that format.
+
+To build and not install, run `cargo build --release` in the clone. The program is
+`target/release/zerotrust`.
 
 The package, the repository, and the command have one name: `zerotrust`.
 

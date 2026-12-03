@@ -1704,4 +1704,19 @@ fn seal_gives_error_for_a_file_that_the_system_makes() {
     let (status, output) = seal(&project, &anchor);
     assert_eq!(status, 0, "{output}");
     assert!(output.contains("Protected files: 6."), "{output}");
+    // Each of them is in the seal: a change of one byte gives FAIL and names the file.
+    for name in [
+        "DS_Store",
+        "my.DS_Store",
+        "Thumbs.db.csv",
+        "x._y",
+        ".DS_Store/file",
+    ] {
+        let file = project.join("data").join(name);
+        fs::write(&file, "Data").unwrap();
+        let fail = (1, format!("FAIL data/{name}: changed\n"));
+        assert_eq!(verify(&project, &anchor), fail, "{name}");
+        fs::write(&file, "data").unwrap();
+    }
+    assert_eq!(verify(&project, &anchor).0, 0);
 }

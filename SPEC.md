@@ -62,7 +62,6 @@ One word has one meaning.
 | Manifest | The hashes of all records of all protected files. |
 | Seal | The signature of the owner on one policy, one manifest, the number of the seal, and the hash of the seal before it. |
 | Anchor | A place that an agent cannot write. It keeps the public key of the owner and each seal, with the policy and the manifest of that seal. |
-| Runner | A computer that an agent cannot write, with a key of its own. It makes the receipts. A CI job is an example. |
 | Verdict | `PASS` (status 0). `FAIL` (status 1): a change that the rules do not permit. `ERROR` (status 2): the check is not complete. |
 | Receipt | The signed record of one run: the command, the code, the data, the results, and the actor. |
 
@@ -93,7 +92,7 @@ into a stage.
 ## Limits
 
 zerotrust assumes:
-- An agent cannot read the key of the owner or the key of a runner, and cannot write to the anchor.
+- An agent cannot read the key of the owner and cannot write to the anchor.
 - The zerotrust program that gives a verdict is the real program. The owner or CI runs it. An agent does not report the verdict.
 
 zerotrust cannot:
@@ -166,6 +165,3 @@ The owner made these decisions:
 5. Stage 1 adds two dependencies: `sha2` for the hashes and `ed25519-compact` for the signature check.
 6. zerotrust reads an anchor as a folder. It has no network code. A different tool can copy the
    folder to and from a cloud store.
-7. zerotrust starts no container and no virtual machine. `run` works on a runner. It signs each
-   receipt with the key of the runner. The owner approves each runner key with a seal. A receipt
-   is signed text with a namespace of its own, as a seal is.

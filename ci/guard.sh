@@ -6,9 +6,7 @@ set -euo pipefail
 export LC_ALL=C # The result must not depend on the locale of the computer.
 
 MAX_DOC_LINES=200  # each document
-# The lines of code in src/. An empty line and a line that is only a `//` comment do not count:
-# a comment that says why is free. The owner gives a new limit when a stage starts.
-MAX_SRC_LINES=1100
+MAX_SRC_LINES=1500 # all Rust source in src/
 # A change to a protected path changes the rules. It must be alone in its pull request.
 PROTECTED='^(SPEC\.md|CLAUDE\.md|LICENSE|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|\.cargo/|\.github/|ci/)|(^|/)(\.gitattributes|\.gitmodules|\.?clippy\.toml|\.?rustfmt\.toml)$'
 
@@ -17,7 +15,6 @@ head="$(git rev-parse --verify "$2^{commit}")"
 fail=0
 bad() { echo "FAIL: $*"; fail=1; }
 lines() { echo $(($(git cat-file blob "$head:$1" | wc -l))); }
-code() { git cat-file blob "$head:$1" | awk '!/^[ \t\r]*(\/\/.*)?$/ {n++} END {print n + 0}'; }
 tests() { { git grep -c -F '#[test]' "$1" -- '*.rs' || true; } | awk -F: '{n += $NF} END {print n + 0}'; }
 
 # 1. Path names are plain. Thus the checks below can read one path on each line.
@@ -30,10 +27,10 @@ while IFS= read -r -d '' path; do
       n="$(lines "$path")"
       [ "$n" -le "$MAX_DOC_LINES" ] || bad "$path has $n lines. The limit is $MAX_DOC_LINES."
       ;;
-    src/*.rs) src=$((src + $(code "$path"))) ;;
+    src/*.rs) src=$((src + $(lines "$path"))) ;;
   esac
 done < <(git ls-tree -r -z --name-only "$head")
-[ "$src" -le "$MAX_SRC_LINES" ] || bad "src/ has $src lines of code. The limit is $MAX_SRC_LINES."
+[ "$src" -le "$MAX_SRC_LINES" ] || bad "src/ has $src lines. The limit is $MAX_SRC_LINES."
 
 # 4. No symbolic link and no submodule: each path is a file with its own content.
 if git ls-tree -r "$head" | grep -E '^(120000|160000) '; then
@@ -62,4 +59,4 @@ if [ "$fail" -ne 0 ]; then
   echo "guard: FAIL"
   exit 1
 fi
-echo "guard: PASS ($src of $MAX_SRC_LINES lines of code, $now tests)"
+echo "guard: PASS ($src of $MAX_SRC_LINES source lines, $now tests)"

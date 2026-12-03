@@ -106,13 +106,14 @@ and for no other copy of them.
 | Changes a different file of a seal that is not the newest seal | No change of the result: `verify` does not read that file | Not possible |
 | Puts its own key and its own seals into the anchor | `PASS` with a different fingerprint | Not possible |
 | Deletes the newest seal and puts the old data back | `PASS` with a lower number | Not possible |
-| Has the key file and the passphrase of the owner, and makes a seal | `PASS` with a higher number | Not possible |
-| Changes the data, uses it, and puts it back | `PASS` | `PASS`, if the use was on a different computer |
+| Has the key file and the passphrase of the owner, and adds a seal | `PASS` with a higher number | Not possible |
+| Has them, and makes a new seal in the place of the newest seal | `PASS` with the same fingerprint and number | Not possible |
+| Changes the data, uses it, and puts it back before `verify` reads it | `PASS` | `PASS` |
 | Puts a false zerotrust in the place of the real program | The line that the agent wants | Not possible |
 
 The fingerprint in the `PASS` line shows a different key. The number shows a seal that was deleted
 or added. For that, the owner must know the correct fingerprint and number from a place that an
-agent cannot write. No part of the line shows the last two rows.
+agent cannot write. No part of the line shows the last three rows.
 
 On GitHub today:
 - A workflow can examine only the data that it can read. Thus the data must be in the repository, or the workflow must get it from a store.

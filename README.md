@@ -1,4 +1,4 @@
-# zerotrust
+![ZEROTRUST Banner](static/banner.png)
 
 Scientific integrity infrastructure for AI-assisted research.
 
@@ -10,17 +10,63 @@ That is an enormous concentration of trust.
 
 zerotrust is an attempt to build a framework that separates those responsibilities and provides deterministic verification independently of the coding agent.
 
+The agent is free to change the research code and to try ideas. It must not control the evidence that judges its work.
+
 ## Status
 
 Stage 1 is built. `init`, `seal`, and `verify` work: the owner signs a seal, and `verify` gives
 `PASS`, `FAIL`, or `ERROR`. The only rule is `immutable`. The code is new. Only the owner and AI
 reviews examined it.
 
-zerotrust reads each byte one time and makes the hashes on all processors. Measured speed of
-`verify`: 3.0 GB in a second. The data set was HIGGS, one file of 8.0 GB. The computer was an
-Apple M3 Pro with 12 processors, with the file in the memory of the system.
+| Stage | What it adds |
+|---|---|
+| 1, built | `init`, `seal`, and `verify` for files that must not change. |
+| 2, in work | The owner gives `verify` the expected fingerprint and number. `seal` shows what changed. A `FAIL` line names the blocks that changed. |
+| 3 | `run` and `audit`. Each result has a signed receipt. |
+| 4 | The rule `append_only`, for files that only grow. |
+| 5 | `reproduce`: a second run of a receipt. |
+| 6 and up | Readers for more file formats. |
 
-[SPEC.md](SPEC.md) gives the purpose, the principles, the stages, and the limits.
+[SPEC.md](SPEC.md) is the law. It gives the purpose, the principles, the stages, and the limits.
+
+## What zerotrust does today
+
+The owner names the protected files in a policy. `seal` makes the hashes of those files, and the
+owner signs them and the policy. The result is a seal. It goes into the anchor: a folder outside
+the project. `verify` compares the project with the newest seal.
+
+| What occurs after the seal | Result of `verify` |
+|---|---|
+| One bit changes in a protected file. | `FAIL`, with the name of the file. |
+| A protected file is deleted, or a new file is in a protected folder. | `FAIL`, with the name of the file. |
+| The policy of the project changes. | `FAIL`. The sealed policy decides which files `verify` examines. |
+| A file of the newest seal changes, or the seal is not from the key of the anchor. | `FAIL` or `ERROR`. |
+| `verify` cannot read a protected file, or a protected path is a symbolic link. | `ERROR`. A check that did not run is not a pass. |
+| No change. | `PASS`, in one line. |
+
+A list of hashes in the project cannot do this, because an agent can write that list.
+
+zerotrust does not do these things today:
+
+- It does not link a result to the run that made it. That is Stage 3.
+- It does not find a change that an agent takes back before `verify` reads the file.
+- It does not find an old copy of the anchor. Compare the number and the fingerprint in the `PASS` line.
+- It does not protect the anchor or the key. On the computer of the owner, an agent can often
+  write the anchor and read the key file.
+
+"Limits" in [SPEC.md](SPEC.md) has the full list.
+
+## Speed
+
+zerotrust reads each byte one time and makes the hashes on all processors. These are measured
+speeds of `verify` on an Apple M3 Pro with 12 processors, with the files in the memory of the system.
+
+| Data | Speed |
+|---|---|
+| HIGGS: one file of 8.0 GB | 3.0 GB in a second |
+| 100000 generated files of 2 KB each | 20000 files in a second |
+
+On ARM, the hashes do not use the SHA-256 hardware of the processor yet.
 
 ## Install
 
@@ -68,6 +114,37 @@ An agent must not be able to write the anchor or to read the signing key.
 - A program that reads the verdict uses the status, not the text.
 - `seal` runs the first `ssh-keygen` of the PATH. It does not run one that is in the project.
 
+## Example
+
+The folder `tests/data/` has two copies of the Iris data set. They differ in two lines.
+Do these steps in a clone of this repository, after the install:
+
+    mkdir -p ~/zt-example/project/data ~/zt-example/anchor
+    cp tests/data/iris.data ~/zt-example/project/data/
+    cp tests/data/bezdekIris.data ~/zt-example/
+    cd ~/zt-example/project
+    zerotrust init
+    echo "  data/: immutable" >> zerotrust.yaml
+    zerotrust init --anchor ../anchor --key ~/.ssh/id_ed25519.pub
+    zerotrust seal --anchor ../anchor --key ~/.ssh/id_ed25519
+    zerotrust verify --anchor ../anchor
+
+The last command gives one line, with the fingerprint of your key:
+
+    PASS seal 1 SHA256:...
+
+Now put the second copy in the place of the first, as an agent can do by accident:
+
+    cp ../bezdekIris.data data/iris.data
+    zerotrust verify --anchor ../anchor
+
+The status is 1, and the output is this line:
+
+    FAIL data/iris.data: changed
+
+If you approve the change, run `seal` again. Then `verify` gives `PASS seal 2`.
+In this example the anchor is near the project. In real work, an agent must not be able to write it.
+
 ## How this repository protects itself
 
 zerotrust obeys its own idea: the guard that examines a change comes from `main`, not from the change.
@@ -84,92 +161,9 @@ zerotrust obeys its own idea: the guard that examines a change comes from `main`
 
 The AI review is advice. The deterministic checks and the owner decide.
 
-## One account for now
-
-This repository has one GitHub account: the owner. The owner writes each change with agents,
-pushes a branch, opens a pull request, and merges it.
-
-The rules enforce:
-
-- No direct push to `main`. Each change goes through a pull request.
-- `guard` and `test` must pass before a merge.
-- A pull request cannot change the guard that examines it. The guard runs from `main`.
-
-The rules do not enforce:
-
-- An approval from a second person. Who has the token of the owner can merge when the checks
-  pass, and can change the rules. That includes an agent in the terminal of the owner.
-  A merge is visible in the history, and the owner can revert it.
-- The quality of the tests. `test` runs the tests of the pull request. The guard counts the
-  tests. It does not read them. A pull request can make a test weaker and pass.
-- The `test` workflow. A pull request that changes only protected paths can change it. The guard
-  shows the protected paths, but it does not stop the change.
-
-Thus the owner must read each change to a test and each change to a protected path.
-
-Use "Squash and merge" or "Rebase and merge". The rules reject a merge commit.
-
-## Later: two accounts
-
-With two accounts, the agent account writes a change and the owner account approves it.
-The approval is independent only when an agent cannot use a credential of the owner.
-A credential of the owner is the `gh` token, the git password, an SSH key, the browser session,
-and, from Stage 1, the signing key. [SPEC.md](SPEC.md) makes the same assumption in "Limits".
-
-Do all the steps before Stage 1 is complete.
-
-| Account | Who uses it | What it does |
-|---|---|---|
-| Owner | The person, in the browser. | Approves, merges, and changes settings. It does not write changes. |
-| Agent | Each coding agent, in the terminal. | Pushes branches and opens pull requests. It cannot change settings. |
-
-Replace `<agent>` with the name of the agent account.
-
-1. The owner makes a second GitHub account for agents. The GitHub terms permit one machine
-   account for each person. Turn on two-factor authentication.
-2. The owner opens Settings > Collaborators and adds `<agent>`. The agent account accepts the invitation.
-3. The owner makes a place where agents work. No credential of the owner is in that place.
-   Examples: a second user account of the operating system that is not an administrator,
-   a container, or a different computer. A terminal in the user account of the owner is not such a place.
-4. In that place, clone the repository and sign in to `gh` as the agent:
-
-       gh auth login --hostname github.com --git-protocol https --web
-
-   Enter the code in a browser that is signed in as `<agent>`, not as the owner.
-5. In the clone, make `git` use the account that is active in `gh`:
-
-       git config --local credential.https://github.com.helper ""
-       git config --local --add credential.https://github.com.helper "!gh auth git-credential"
-
-6. In the clone, make sure of three results:
-
-       gh auth status                      # shows only <agent>
-       git remote get-url --push origin    # starts with https://github.com/
-       printf 'protocol=https\nhost=github.com\n\n' | git credential fill | grep username
-                                           # gives username=<agent>
-
-7. The owner revokes each credential that an agent was able to read before step 3. On GitHub:
-   `gh` tokens are in Settings > Applications, personal access tokens are in Settings >
-   Developer settings, and SSH keys are in Settings > SSH and GPG keys. Make a new value for
-   each repository secret that was in a file on that computer.
-8. The owner, in the browser, makes the branch rules strict. An agent does not do this step.
-   In the ruleset `main`, set "Required approvals" to 1. Turn on "Require review from Code Owners"
-   and "Require approval of the most recent reviewable push".
-9. The agent makes the change of step 8 in `ci/ruleset.json`, in a pull request of its own.
-
-If a step is not complete, the two accounts stop accidents only.
-
-Then each change goes this way:
-
-1. The agent makes a branch, pushes it, and opens the pull request.
-2. `guard` and `test` must pass. `ai-review` gives advice.
-3. The owner reads the change in the browser, approves it, and merges it.
-
-The owner does not push to the branch of an agent: the approval of the person who made the last
-push does not count for the merge. If the change is wrong, the owner tells the agent to correct it.
-
-One limit stays: an account that can push can read a repository secret through a workflow on
-its own branch. Thus give each repository secret a small spend limit.
+The rules do not enforce a second approval: the owner merges each change. The guard counts the
+tests, but it does not read them. A pull request that changes only protected paths can change the
+`test` workflow. Thus the owner reads each change to a test and each change to a protected path.
 
 ## Contribute
 
@@ -182,7 +176,7 @@ Repository, with no change. Their license is CC BY 4.0, not the license of the c
 
 Fisher, R. (1936). Iris [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C56C76
 
-The speed in "Status" was measured on the HIGGS data set. It is not in this repository.
+The first speed in "Speed" is for the HIGGS data set. It is not in this repository.
 
 Whiteson, D. (2014). HIGGS [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C5V312
 

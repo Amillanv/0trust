@@ -1,4 +1,4 @@
-# zerotrust
+![ZEROTRUST Banner](static/banner.png)
 
 Scientific integrity infrastructure for AI-assisted research.
 

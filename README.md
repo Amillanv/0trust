@@ -50,6 +50,7 @@ zerotrust does not do these things today:
 - It does not find an old copy of the anchor. Compare the number and the fingerprint in the `PASS` line.
 - It does not protect the anchor or the key. On the computer of the owner, an agent can often
   write the anchor and read the key file.
+- It does not know each way for `ssh-keygen` to sign with no passphrase. `seal` stops one way: it hides the variable `SSH_AUTH_SOCK` of an `ssh-agent`. We tested no other way.
 
 "Limits" in [SPEC.md](SPEC.md) has the full list.
 
@@ -117,7 +118,7 @@ An agent must not be able to write the anchor or to read the signing key.
 - If the size of the file changed, the line also gives the two sizes and their difference in bytes: `size 5242880 to 5242881 (+1)`.
 - After a change that you approve, run `seal` again. `verify` uses the newest seal.
 - Before `ssh-keygen` signs, `seal` shows each difference from the newest seal. `~` is a changed file or policy, `+` is a new file, and `-` is an absent file. Your passphrase approves these differences.
-- `seal` does not let an `ssh-agent` sign: `ssh-keygen` opens the key file. A key with no passphrase signs with no question, and you get no moment to stop.
+- Give the signing key a passphrase, and do not put the key into an `ssh-agent`. With no passphrase, or with a program that gives the passphrase, `seal` signs with no question: you get no moment to stop.
 - The variable `ZEROTRUST_ANCHOR` can give the anchor in place of `--anchor`.
 - A program that reads the verdict uses the status, not the text.
 - `seal` runs the first `ssh-keygen` of the PATH. It does not run one that is in the project.

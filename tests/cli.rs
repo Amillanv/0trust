@@ -1910,48 +1910,40 @@ fn seal_shows_each_difference_from_the_newest_seal_before_the_line_of_the_new_se
     assert_eq!(seal(&project, &anchor), (0, format!("{block}{last}")));
 }
 
-/// The block comes before `ssh-keygen` starts. Here the false `ssh-keygen` waits for a file
-/// that the test makes only after it read the complete block from the output. If the block
-/// came later, that program would not see the file. It does not sign: the last line is the
-/// ERROR line, and the anchor has no new seal.
+/// The block comes before `ssh-keygen` starts. Here the output of `seal` goes to a file. At
+/// its start, the false `ssh-keygen` compares that file with the complete block, and it makes
+/// a mark only if they are the same. It does not sign: the last line is the ERROR line, and
+/// the anchor has no new seal.
 #[cfg(unix)]
 #[test]
 fn seal_shows_the_differences_before_ssh_keygen_runs() {
     use std::os::unix::fs::PermissionsExt;
     let (project, anchor, block) = project_with_three_differences("seal_block_no_signature");
     let tools = anchor.with_file_name("tools");
-    let (go, seen) = (anchor.with_file_name("go"), anchor.with_file_name("seen"));
+    let at = |name: &str| anchor.with_file_name(name);
     fs::create_dir(&tools).unwrap();
-    // It waits 5 seconds at the most. The paths come through variables, not through the text.
-    let script = "#!/bin/sh\ncount=0\nwhile [ ! -e \"$ZT_GO\" ] && [ $count -lt 500 ]; do\n\
-        sleep 0.01\ncount=$((count + 1))\ndone\n[ -e \"$ZT_GO\" ] && : > \"$ZT_SEEN\"\nexit 1\n";
+    fs::write(at("block"), &block).unwrap();
+    // The paths come through variables, not through the text of the program.
+    let script = "#!/bin/sh\ncmp -s \"$ZT_OUTPUT\" \"$ZT_BLOCK\" && : > \"$ZT_SEEN\"\nexit 1\n";
     fs::write(tools.join("ssh-keygen"), script).unwrap();
     fs::set_permissions(tools.join("ssh-keygen"), fs::Permissions::from_mode(0o755)).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
     command.args(["seal", "--anchor", anchor.to_str().unwrap(), "--key"]);
     command.arg(owner_key(&anchor)).current_dir(&project);
     command.env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
-    command.env("ZT_GO", &go).env("ZT_SEEN", &seen);
-    command.stdin(Stdio::null()).stdout(Stdio::piped());
-    let mut child = command.spawn().unwrap();
-    let mut pipe = child.stdout.take().unwrap();
-    // Read the output while the program runs, until the block is complete.
-    let (mut output, mut part) = (Vec::new(), [0u8; 256]);
-    while output.len() < block.len() {
-        match pipe.read(&mut part).unwrap() {
-            0 => break,
-            count => output.extend_from_slice(&part[..count]),
-        }
-    }
-    assert_eq!(String::from_utf8_lossy(&output), block);
-    fs::write(&go, "").unwrap();
-    pipe.read_to_end(&mut output).unwrap();
-    let status = child.wait().unwrap().code().unwrap();
-    let output = String::from_utf8(output).unwrap();
+    command.env("ZT_OUTPUT", at("output"));
+    command
+        .env("ZT_BLOCK", at("block"))
+        .env("ZT_SEEN", at("seen"));
+    // The false `ssh-keygen` ends immediately. Thus this run needs no limit of time.
+    let output = fs::File::create(at("output")).unwrap();
+    let status = command.stdin(Stdio::null()).stdout(output).status();
+    let status = status.unwrap().code().unwrap();
+    let output = fs::read_to_string(at("output")).unwrap();
     assert_eq!(status, 2, "{output}");
     assert!(
-        seen.is_file(),
-        "`ssh-keygen` ended before the block was complete: {output}"
+        at("seen").is_file(),
+        "the block was not complete when `ssh-keygen` started: {output}"
     );
     let error = output.strip_prefix(block.as_str()).expect(&output);
     assert!(
@@ -2175,17 +2167,11 @@ fn seal_does_not_use_an_ssh_agent() {
     use std::os::unix::fs::PermissionsExt;
     let (project, anchor) = iris_project("seal_agent");
     let root = anchor.with_file_name(".");
-    // The key of the owner has a passphrase, and it is the key of the anchor.
-    let key = root.join("locked");
+    // The key of the owner has a passphrase, and it is the key of the anchor. The key is for
+    // this test only.
+    let (key, passphrase) = (root.join("locked"), "a passphrase of the test");
     let made = Command::new("ssh-keygen")
-        .args([
-            "-q",
-            "-t",
-            "ed25519",
-            "-N",
-            "a passphrase of the test",
-            "-f",
-        ])
+        .args(["-q", "-t", "ed25519", "-N", passphrase, "-f"])
         .arg(&key)
         .stdin(Stdio::null())
         .status()
@@ -2193,16 +2179,10 @@ fn seal_does_not_use_an_ssh_agent() {
     assert!(made.success());
     fs::remove_file(anchor.join("key.pub")).unwrap();
     assert_eq!(init_key(&project, &anchor, &key.with_extension("pub")).0, 0);
-    let ask = |name: &str, passphrase: &str| {
-        let file = root.join(name);
-        fs::write(&file, format!("#!/bin/sh\necho '{passphrase}'\n")).unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
-        file
-    };
-    let (good, wrong) = (
-        ask("good", "a passphrase of the test"),
-        ask("wrong", "not it"),
-    );
+    // This program gives `ssh-keygen` the passphrase from a variable. No file has a passphrase.
+    let ask = root.join("ask");
+    fs::write(&ask, "#!/bin/sh\nprintf '%s\\n' \"$ZT_PASSPHRASE\"\n").unwrap();
+    fs::set_permissions(&ask, fs::Permissions::from_mode(0o700)).unwrap();
     // An `ssh-agent` of the test gets the key.
     let socket = root.join("s");
     let mut agent = Command::new("ssh-agent");
@@ -2215,29 +2195,31 @@ fn seal_does_not_use_an_ssh_agent() {
     let added = Command::new("ssh-add")
         .arg(&key)
         .env("SSH_AUTH_SOCK", &socket)
-        .env("SSH_ASKPASS", &good)
+        .env("SSH_ASKPASS", &ask)
         .env("SSH_ASKPASS_REQUIRE", "force")
+        .env("ZT_PASSPHRASE", passphrase)
         .stdin(Stdio::null())
         .output()
         .unwrap();
     assert!(added.status.success(), "{added:?}");
-    let seal_with = |passphrase: &Path| {
+    let seal_with = |given: &str| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
         command.args(["seal", "--anchor", anchor.to_str().unwrap(), "--key"]);
         command.arg(&key).current_dir(&project);
         command.env("SSH_AUTH_SOCK", &socket);
         command
-            .env("SSH_ASKPASS", passphrase)
-            .env("SSH_ASKPASS_REQUIRE", "force");
+            .env("SSH_ASKPASS", &ask)
+            .env("SSH_ASKPASS_REQUIRE", "force")
+            .env("ZT_PASSPHRASE", given);
         finish(command)
     };
     // The `ssh-agent` has the key, but `seal` still needs the passphrase of the key file.
-    let (status, output) = seal_with(&wrong);
+    let (status, output) = seal_with("not the passphrase");
     assert_eq!(status, 2, "{output}");
     assert!(
         output.starts_with("ERROR ") && output.contains("did not sign"),
         "{output}"
     );
     assert!(!anchor.join("seals").exists() && !anchor.join("new").exists());
-    assert_eq!(seal_with(&good).0, 0);
+    assert_eq!(seal_with(passphrase).0, 0);
 }

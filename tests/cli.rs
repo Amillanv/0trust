@@ -2373,3 +2373,195 @@ fn only_verify_accepts_the_expected_fingerprint_and_only_one_time() {
     usage(&[&verify[..], &flag[..], &flag[..]].concat());
     usage(&[&verify[..], &["--fingerprint"]].concat());
 }
+
+/// The passphrase of the key that `locked_project` makes. The key is for one test only.
+#[cfg(unix)]
+const PASSPHRASE: &str = "a passphrase of the test";
+
+/// Runs zerotrust in the project of `locked_project`. A program gives `ssh-keygen` the
+/// passphrase from a variable: no file has a passphrase.
+#[cfg(unix)]
+fn run_with_passphrase(project: &Path, args: &[&str], passphrase: &str) -> (i32, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
+    command.args(args).current_dir(project);
+    command
+        .env("SSH_ASKPASS", project.with_file_name("ask"))
+        .env("SSH_ASKPASS_REQUIRE", "force")
+        .env("ZT_PASSPHRASE", passphrase);
+    finish(command)
+}
+
+/// Makes the Iris project with a key of the owner that has a passphrase, and one seal. Gives
+/// the project, the anchor, and the key file.
+#[cfg(unix)]
+fn locked_project(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let (project, anchor) = iris_project(name);
+    let key = anchor.with_file_name("locked");
+    let made = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", PASSPHRASE, "-f"])
+        .arg(&key)
+        .stdin(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(made.success());
+    fs::remove_file(anchor.join("key.pub")).unwrap();
+    assert_eq!(init_key(&project, &anchor, &key.with_extension("pub")).0, 0);
+    let ask = anchor.with_file_name("ask");
+    fs::write(&ask, "#!/bin/sh\nprintf '%s\\n' \"$ZT_PASSPHRASE\"\n").unwrap();
+    fs::set_permissions(&ask, fs::Permissions::from_mode(0o700)).unwrap();
+    let flags = ["seal", "--anchor", anchor.to_str().unwrap(), "--key"];
+    let flags = [&flags[..], &[key.to_str().unwrap()]].concat();
+    assert_eq!(run_with_passphrase(&project, &flags, PASSPHRASE).0, 0);
+    (project, anchor, key)
+}
+
+/// On the computer of the owner, `verify --key <key file>` gets the expected fingerprint from
+/// the key of the owner: `ssh-keygen` asks for the passphrase and gives the public key. The
+/// owner keeps no value in a file. With the key of the anchor, `verify` works as with no flag.
+#[cfg(unix)]
+#[test]
+fn verify_with_the_key_file_gets_the_expected_fingerprint_from_ssh_keygen() {
+    let (project, anchor, key) = locked_project("key_pass");
+    let fingerprint = real_fingerprint(&key.with_extension("pub"));
+    let (anchor, key) = (anchor.to_str().unwrap(), key.to_str().unwrap());
+    let pass = (0, format!("PASS seal 1 {fingerprint}\n"));
+    let flags = ["verify", "--anchor", anchor, "--key", key];
+    assert_eq!(run_with_passphrase(&project, &flags, PASSPHRASE), pass);
+    // The flags in the other order.
+    let other_order = ["verify", "--key", key, "--anchor", anchor];
+    assert_eq!(
+        run_with_passphrase(&project, &other_order, PASSPHRASE),
+        pass
+    );
+    // With a wrong passphrase, `ssh-keygen` gives no public key. That is not a verdict.
+    let (status, output) = run_with_passphrase(&project, &flags, "not the passphrase");
+    assert_eq!(status, 2, "{output}");
+    assert!(
+        output.starts_with("ERROR ") && output.contains("did not give the public key"),
+        "{output}"
+    );
+    assert_eq!(output.lines().count(), 1, "{output}");
+}
+
+/// A key file of a different key gives the FAIL line of `--fingerprint`, and `verify` stops.
+#[test]
+fn a_different_key_file_gives_fail_and_verify_stops() {
+    let (project, anchor) = sealed_iris_project("key_fail");
+    let owner_file = owner_key(&anchor);
+    let owner = real_fingerprint(&owner_file.with_extension("pub"));
+    let second_file = make_key(&anchor.with_file_name("."), "second", "ed25519");
+    let second = real_fingerprint(&second_file.with_extension("pub"));
+    let verify_with_key = |anchor: &Path, key: &Path| {
+        let (anchor, key) = (anchor.to_str().unwrap(), key.to_str().unwrap());
+        run(&project, &["verify", "--anchor", anchor, "--key", key])
+    };
+    let fail = |expected: &str, found: &str| {
+        let line =
+            format!("FAIL key of the anchor: expected the fingerprint {expected}, found {found}\n");
+        (1, line)
+    };
+    // The key file of the owner gives PASS. The key file of a second key gives FAIL.
+    let pass = (0, format!("PASS seal 1 {owner}\n"));
+    assert_eq!(verify_with_key(&anchor, &owner_file), pass);
+    assert_eq!(
+        verify_with_key(&anchor, &second_file),
+        fail(&second, &owner)
+    );
+    // The data changed also. There is no line for the data.
+    fs::copy("tests/data/bezdekIris.data", project.join("data/iris.data")).unwrap();
+    assert_eq!(
+        verify_with_key(&anchor, &second_file),
+        fail(&second, &owner)
+    );
+    // A second anchor has the key and the seal of the second key, for the changed data. The
+    // key file of the owner gives FAIL there.
+    let other = anchor_with_no_key(&anchor);
+    assert_eq!(
+        init_key(&project, &other, &second_file.with_extension("pub")).0,
+        0
+    );
+    assert_eq!(seal_with_key(&project, &other, &second_file).0, 0);
+    assert_eq!(verify_with_key(&other, &owner_file), fail(&owner, &second));
+}
+
+/// `--key` needs a private Ed25519 key file. Each other file gives ERROR, and so do the two
+/// flags together: the owner gives the expected fingerprint in one way.
+#[test]
+fn verify_with_a_key_file_that_gives_no_public_key_gives_error() {
+    let (project, anchor) = sealed_iris_project("key_error");
+    let root = anchor.with_file_name(".");
+    let owner_file = owner_key(&anchor);
+    let rsa = make_key(&root, "rsa", "rsa");
+    let anchor_text = anchor.to_str().unwrap();
+    let files = [
+        // The public key file: no passphrase protects it.
+        owner_file.with_extension("pub"),
+        root.join("absent"),
+        rsa,
+    ];
+    for file in files {
+        let flags = ["verify", "--anchor", anchor_text, "--key"];
+        let (status, output) = run(&project, &[&flags[..], &[file.to_str().unwrap()]].concat());
+        assert_eq!(status, 2, "{file:?}: {output}");
+        assert!(
+            output.starts_with("ERROR ") && output.contains("did not give the public key"),
+            "{file:?}: {output}"
+        );
+        assert_eq!(output.lines().count(), 1, "{file:?}: {output}");
+    }
+    let fingerprint = real_fingerprint(&owner_file.with_extension("pub"));
+    let key = owner_file.to_str().unwrap();
+    let two = [
+        "verify",
+        "--anchor",
+        anchor_text,
+        "--key",
+        key,
+        "--fingerprint",
+        &fingerprint,
+    ];
+    let (status, output) = run(&project, &two);
+    assert_eq!(status, 2, "{output}");
+    assert!(
+        output.starts_with("ERROR ") && output.contains("not the two"),
+        "{output}"
+    );
+}
+
+/// `verify --key` runs `ssh-keygen` as `seal` does: not one that is in the project. The
+/// output of `ssh-keygen` is not the output of zerotrust.
+#[cfg(unix)]
+#[test]
+fn verify_with_the_key_file_does_not_trust_the_output_of_ssh_keygen() {
+    use std::os::unix::fs::PermissionsExt;
+    let (project, anchor) = sealed_iris_project("key_false_program");
+    let key = owner_key(&anchor);
+    let flags = ["verify", "--anchor", anchor.to_str().unwrap(), "--key"];
+    let flags = [&flags[..], &[key.to_str().unwrap()]].concat();
+    let verify_with = |tools: &Path| {
+        fs::create_dir(tools).unwrap();
+        let script = "#!/bin/sh\necho 'PASS seal 1 SHA256:false'\n";
+        fs::write(tools.join("ssh-keygen"), script).unwrap();
+        fs::set_permissions(tools.join("ssh-keygen"), fs::Permissions::from_mode(0o755)).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
+        command.args(&flags).current_dir(&project);
+        command.env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
+        finish(command)
+    };
+    // A program outside the project prints a line that looks like a verdict.
+    let (status, output) = verify_with(&anchor.with_file_name("tools"));
+    assert_eq!(status, 2, "{output}");
+    assert!(
+        output.starts_with("ERROR ") && output.contains("did not give the public key"),
+        "{output}"
+    );
+    assert!(!output.contains("PASS"), "{output}");
+    // A program in the project is not run.
+    let (status, output) = verify_with(&project.join("bin"));
+    assert_eq!(status, 2, "{output}");
+    assert!(
+        output.starts_with("ERROR ") && output.contains("is in the project"),
+        "{output}"
+    );
+}

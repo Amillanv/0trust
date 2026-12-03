@@ -158,6 +158,25 @@ pub fn sign(text: &str, key_file: &str) -> Result<Vec<u8>, String> {
     Ok(output.stdout)
 }
 
+/// Gives the blob of the public key of a private key file. `ssh-keygen` reads the file and
+/// asks for the passphrase. zerotrust does not read it. Thus the passphrase of the owner
+/// shows which key is the key of the owner, and no file keeps an expected value.
+pub fn public_key(key_file: &str) -> Result<Vec<u8>, String> {
+    let mut command = Command::new(program()?);
+    command.args(["-y", "-f", key_file]);
+    // The messages of `ssh-keygen` go to the standard error. Its standard output is the
+    // public key: zerotrust reads it and does not show it.
+    command.stdin(Stdio::inherit()).stderr(Stdio::inherit());
+    command.env_remove("SSH_AUTH_SOCK");
+    let output = command.output();
+    let output = output.map_err(|e| format!("cannot run `ssh-keygen`: {e}. Install OpenSSH."))?;
+    let text = String::from_utf8(output.stdout).ok();
+    let blob = text.filter(|_| output.status.success());
+    blob.as_deref().and_then(key).ok_or_else(|| {
+        format!("`ssh-keygen` did not give the public key of `{key_file}`. Read its message, and give your private Ed25519 key file with `--key`.")
+    })
+}
+
 /// Adds bytes as one string of SSH: the length in 4 bytes, and then the bytes.
 fn put(to: &mut Vec<u8>, bytes: &[u8]) {
     to.extend((bytes.len() as u32).to_be_bytes());

@@ -66,7 +66,7 @@ fn command() -> Result<ExitCode, String> {
         ("init", Some((anchor, Some(key), None))) => init_key(anchor, key),
         ("seal", Some((anchor, Some(key), None))) => seal(anchor, key),
         ("seal", Some((_, None, None))) => Err("`seal` needs `--key <key file>`: the owner signs each seal.".into()),
-        ("verify", Some((anchor, None, fingerprint))) => verify(anchor, fingerprint),
+        ("verify", Some((anchor, key, fingerprint))) => verify(anchor, key, fingerprint),
         _ => Err("Use: zerotrust <init | seal | verify | --version> [--anchor <folder>] [--key <file>] [--fingerprint <fingerprint>]. See SPEC.md.".into()),
     }
 }
@@ -301,8 +301,16 @@ fn read_seal(anchor: &Path, number: u64, key: &[u8]) -> Result<Sealed, String> {
 
 /// Examines the newest seal of the anchor, and then compares the project with it. Prints one
 /// line for each difference, or the one line of the good verdict. With an expected fingerprint,
-/// it first examines that the key of the anchor is the key that the owner expects.
-fn verify(flag: Option<&str>, expected: Option<&str>) -> Result<ExitCode, String> {
+/// it first examines that the key of the anchor is the key that the owner expects. The owner
+/// gives the expected fingerprint as a value, or with the key file (SPEC.md, decision 8).
+fn verify(
+    flag: Option<&str>,
+    key_file: Option<&str>,
+    expected: Option<&str>,
+) -> Result<ExitCode, String> {
+    if key_file.is_some() && expected.is_some() {
+        return Err("give `verify` the flag `--key` or the flag `--fingerprint`, not the two. Each one gives the expected fingerprint.".into());
+    }
     // The form comes first. The message does not show the value: it is not a fingerprint.
     if expected.is_some_and(|value| !seal::is_fingerprint(value)) {
         return Err("`--fingerprint` needs a fingerprint: `SHA256:` and 43 characters. Copy it from a `PASS` line.".into());
@@ -317,6 +325,12 @@ fn verify(flag: Option<&str>, expected: Option<&str>) -> Result<ExitCode, String
     // that the owner expects, no seal of this anchor is from the owner: zerotrust does not
     // compare the data with one.
     let found = seal::fingerprint(&key);
+    // With the key file, the question for the passphrase comes here: after the anchor is
+    // known to have a key and a seal, and before the seal and the data.
+    let expected = match key_file {
+        Some(file) => Some(seal::fingerprint(&seal::public_key(file)?)),
+        None => expected.map(str::to_string),
+    };
     if let Some(expected) = expected.filter(|expected| *expected != found) {
         line(&format!(
             "FAIL key of the anchor: expected the fingerprint {expected}, found {found}"

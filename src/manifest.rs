@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
+use std::sync::{Mutex, mpsc};
 
 /// The number of bytes in one block. The manifest states it. Thus a program with a different
 /// block size cannot read an old manifest in a wrong way.
@@ -23,10 +24,39 @@ pub fn build(paths: &[String], must_exist: bool) -> Result<String, String> {
             .map_err(|e| format!("the policy names `{path}`: {e}"))?;
     }
     files.sort();
+    // This thread reads each byte one time. The other threads make the hashes, on all
+    // processors (SPEC.md, principle 7). A channel with a limit keeps the memory small.
+    let workers = std::thread::available_parallelism().map_or(1, |count| count.get());
+    let (blocks, work) = mpsc::sync_channel::<(u64, Vec<u8>)>(2 * workers);
+    let (work, (done, hashes)) = (Mutex::new(work), mpsc::channel());
+    let sizes = std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let (work, done) = (&work, done.clone());
+            scope.spawn(move || {
+                loop {
+                    // The lock is only for the time to take one block, not for the hash.
+                    let block = work.lock().ok().and_then(|work| work.recv().ok());
+                    let Some((number, block)) = block else { break };
+                    let _ = done.send((number, sha256(&block)));
+                }
+            });
+        }
+        drop(done);
+        // The workers stop when `blocks` goes away at the end of `read`.
+        read(&files, blocks)
+    })?;
+    // The hashes come in each order. The number of the block puts them in the order of the data.
+    let mut hashes: Vec<(u64, String)> = hashes.iter().collect();
+    hashes.sort_unstable();
+    let mut hashes = hashes.into_iter().peekable();
     let mut text = format!("zerotrust manifest 1\nblock {BLOCK}\n");
-    for path in files {
-        let (size, hashes) = hash(&path)?;
-        text.push_str(&format!("file {size} {path}\n{hashes}"));
+    for (path, (size, end)) in files.iter().zip(sizes) {
+        text.push_str(&format!("file {size} {path}\n"));
+        // A file has the blocks with a number below `end`. The numbers have 64 bits on each
+        // computer: a count of blocks cannot go back to zero.
+        while let Some((_, hash)) = hashes.next_if(|(number, _)| *number < end) {
+            text.push_str(&format!("{hash}\n"));
+        }
     }
     Ok(text)
 }
@@ -43,6 +73,8 @@ fn list(path: &str, must_exist: bool, files: &mut Vec<String>) -> Result<(), Str
             break;
         }
     }
+    let wrong =
+        |is: &str, named: &str| Err(format!("`{name}` is {is}, but the policy names {named}."));
     match (kind, path.ends_with('/')) {
         (None, _) if must_exist => {
             return Err("it is not on the disk. A path starts at the project folder.".into());
@@ -50,16 +82,8 @@ fn list(path: &str, must_exist: bool, files: &mut Vec<String>) -> Result<(), Str
         (None, _) => {}
         (Some(true), true) => walk(name, files)?,
         (Some(false), false) => files.push(name.to_string()),
-        (Some(true), false) => {
-            return Err(format!(
-                "`{name}` is a folder, but the policy names a file."
-            ));
-        }
-        (Some(false), true) => {
-            return Err(format!(
-                "`{name}` is not a folder, but the policy names a folder."
-            ));
-        }
+        (Some(true), false) => return wrong("a folder", "a file"),
+        (Some(false), true) => return wrong("not a folder", "a folder"),
     }
     Ok(())
 }
@@ -89,6 +113,8 @@ pub fn is_folder(path: &Path) -> Result<Option<bool>, String> {
 /// same first error.
 fn walk(folder: &str, files: &mut Vec<String>) -> Result<(), String> {
     let read = |e: std::io::Error| format!("cannot read the folder `{folder}`: {e}.");
+    let again = "Run the command again.";
+    let gone = |path: &str| format!("`{path}` went away while zerotrust read `{folder}`. {again}");
     let mut names = Vec::new();
     for entry in fs::read_dir(folder).map_err(read)? {
         names.push(entry.map_err(read)?.file_name());
@@ -109,36 +135,41 @@ fn walk(folder: &str, files: &mut Vec<String>) -> Result<(), String> {
             Some(false) => files.push(path),
             // It was there when zerotrust read the folder. A file that zerotrust did not read
             // is not a pass (SPEC.md, principle 2).
-            None => {
-                return Err(format!(
-                    "`{path}` went away while zerotrust read `{folder}`. Run the command again."
-                ));
-            }
+            None => return Err(gone(&path)),
         }
     }
     Ok(())
 }
 
-/// Reads one file one time. Gives its size and one line of 64 hex characters for each block.
-fn hash(path: &str) -> Result<(u64, String), String> {
-    let fail = |e: std::io::Error| format!("cannot read `{path}`: {e}.");
-    let mut file = fs::File::open(path).map_err(fail)?;
-    let (mut size, mut hashes, mut block) = (0, String::new(), Vec::new());
-    loop {
-        block.clear();
-        let count = (&mut file)
-            .take(BLOCK)
-            .read_to_end(&mut block)
-            .map_err(fail)? as u64;
-        if count > 0 {
-            hashes.push_str(&sha256(&block));
-            hashes.push('\n');
-            size += count;
+/// Reads each file one time and gives each block to the workers, with a number in the order
+/// of the data. Gives the size of each file, and the number that comes after its last block.
+fn read(
+    files: &[String],
+    blocks: mpsc::SyncSender<(u64, Vec<u8>)>,
+) -> Result<Vec<(u64, u64)>, String> {
+    let (mut sizes, mut number) = (Vec::new(), 0);
+    for path in files {
+        let fail = |e: std::io::Error| format!("cannot read `{path}`: {e}.");
+        let mut file = fs::File::open(path).map_err(fail)?;
+        let mut size = 0;
+        loop {
+            let mut block = Vec::with_capacity(BLOCK as usize);
+            let bytes = (&mut file)
+                .take(BLOCK)
+                .read_to_end(&mut block)
+                .map_err(fail)? as u64;
+            if bytes > 0 {
+                let stopped = |_| "a thread that makes hashes stopped. Run the command again.";
+                blocks.send((number, block)).map_err(stopped)?;
+                (number, size) = (number + 1, size + bytes);
+            }
+            if bytes < BLOCK {
+                break;
+            }
         }
-        if count < BLOCK {
-            return Ok((size, hashes));
-        }
+        sizes.push((size, number));
     }
+    Ok(sizes)
 }
 
 /// Compares a sealed manifest with the manifest of the project now. Gives the path of each

@@ -71,7 +71,7 @@ One word has one meaning.
 |---|---|---|
 | 0 | The repository, the rules, the guardrails. | The checks run on each pull request. |
 | 1 | `init`, `seal`, `verify`. The rule `immutable`. The reader for blocks of bytes: it reads all formats. | A change of one bit in a protected file gives `FAIL`. A change of the policy or the manifest with no new seal gives `FAIL`. A seal that is not the newest seal of the anchor gives `FAIL`. |
-| 2 | Stage 1, made stronger. The expected fingerprint and number for `verify`. The differences in the output of `seal`. The blocks in a `FAIL` line. A tag for each release. | The owner can give `verify` the expected fingerprint and number. A different fingerprint or number gives `FAIL`. `seal` shows each difference from the newest seal before the owner signs. A `FAIL` line names the blocks that changed. The README installs zerotrust from a tag. |
+| 2 | Stage 1, made stronger. The expected fingerprint for `verify`. The differences in the output of `seal`. The blocks in a `FAIL` line. A tag for each release. | The owner can give `verify` the expected fingerprint, as a value or with the key file. A different fingerprint gives `FAIL`. `seal` shows each difference from the newest seal before the owner signs. A `FAIL` line names the blocks that changed. The README installs zerotrust from a tag. |
 | 3 | `run` and `audit`. | Each result has a receipt in the anchor. `audit` finds a receipt that is absent or changed. `audit` shows what changed between two seals, and which key made each seal. |
 | 4 | The rule `append_only`. The reader for lines (text, CSV). | The verdict names each record that changed. |
 | 5 | `reproduce`. | A second run of a receipt gives the same results, or zerotrust shows the difference. |
@@ -156,7 +156,7 @@ The owner made these decisions:
    each seal, with the policy and the manifest of that seal. The project keeps no manifest and no
    seal. `seal` adds a seal there and deletes none. `seal` gives each seal the next number and
    signs that number. `seal` also signs the hash of the seal before it. The first seal signs the
-   word `none` in that place. The newest seal is the seal with the highest number. `verify` uses
+   word `none` in that place. The newest seal is the seal with the highest number. From the anchor, `verify` uses
    only that key, the newest seal, and the hash of the seal before the newest seal. A change of
    the seal before the newest seal gives `FAIL`. `verify` does not use the key that is in the
    seal. It does not use a key, a seal, or a manifest from the project.
@@ -167,3 +167,8 @@ The owner made these decisions:
    folder to and from a cloud store.
 7. The reader for blocks of bytes divides a file into blocks of 1048576 bytes (1 MiB). The first
    block is block 1. Block N starts after the first `(N - 1) * 1048576` bytes of the file.
+8. The owner can give `verify` the expected fingerprint of the key of the anchor. On a second
+   computer, the flag `--fingerprint` gives it as a value. On the computer of the owner, the flag
+   `--key` gives the key file: `ssh-keygen` asks for the passphrase and gives the public key. A
+   different fingerprint gives `FAIL`. With no flag, `verify` does not examine the fingerprint.
+   zerotrust has no flag for an expected number: "Limits" says what a copy with fewer seals gives.

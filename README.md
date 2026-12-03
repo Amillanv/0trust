@@ -23,11 +23,8 @@ reviews examined it.
 | 1, built | `init`, `seal`, and `verify` for files that must not change. |
 | 2, in work | The owner gives `verify` the expected fingerprint and number. `seal` shows what changed. A `FAIL` line names the blocks that changed. |
 | 3 | `run` and `audit`. Each result has a signed receipt. |
-| 4 | The rule `append_only`, for files that only grow. |
-| 5 | `reproduce`: a second run of a receipt. |
-| 6 and up | Readers for more file formats. |
 
-[SPEC.md](SPEC.md) is the law. It gives the purpose, the principles, the stages, and the limits.
+[SPEC.md](SPEC.md) is the law. It gives the purpose, the principles, all the stages, and the limits.
 
 ## What zerotrust does today
 
@@ -53,6 +50,7 @@ zerotrust does not do these things today:
 - It does not find an old copy of the anchor. Compare the number and the fingerprint in the `PASS` line.
 - It does not protect the anchor or the key. On the computer of the owner, an agent can often
   write the anchor and read the key file.
+- It does not know each way for `ssh-keygen` to sign with no passphrase. `seal` stops one way: it hides the variable `SSH_AUTH_SOCK` of an `ssh-agent`. We tested no other way.
 
 "Limits" in [SPEC.md](SPEC.md) has the full list.
 
@@ -119,6 +117,8 @@ An agent must not be able to write the anchor or to read the signing key.
   A block is 1 MiB, and the first block is block 1. The line shows 8 ranges at the most.
 - If the size of the file changed, the line also gives the two sizes and their difference in bytes: `size 5242880 to 5242881 (+1)`.
 - After a change that you approve, run `seal` again. `verify` uses the newest seal.
+- Before `ssh-keygen` signs, `seal` shows each difference from the newest seal. `~` is a changed file or policy, `+` is a new file, and `-` is an absent file. Your passphrase approves these differences.
+- Give the signing key a passphrase, and do not put the key into an `ssh-agent`. With no passphrase, or with a program that gives the passphrase, `seal` signs with no question: you get no moment to stop.
 - The variable `ZEROTRUST_ANCHOR` can give the anchor in place of `--anchor`.
 - A program that reads the verdict uses the status, not the text.
 - `seal` runs the first `ssh-keygen` of the PATH. It does not run one that is in the project.
@@ -151,7 +151,13 @@ The status is 1, and the output is this line:
 
     FAIL data/iris.data: changed, block 1
 
-If you approve the change, run `seal` again. Then `verify` gives `PASS seal 2`.
+If you approve the change, run `seal` again. Before it signs, `seal` shows what seal 2 changes:
+
+    From seal 1 to the new seal 2: 1 difference
+    ~ data/iris.data: block 1
+    To approve seal 2, give your passphrase. To stop, press Enter with no passphrase.
+
+With your passphrase, `seal` adds seal 2. Then `verify` gives `PASS seal 2`.
 In this example the anchor is near the project. In real work, an agent must not be able to write it.
 
 ## How this repository protects itself

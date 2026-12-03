@@ -2434,6 +2434,10 @@ fn verify_with_the_key_file_gets_the_expected_fingerprint_from_ssh_keygen() {
         run_with_passphrase(&project, &other_order, PASSPHRASE),
         pass
     );
+    // A difference in the data gives the line of today.
+    fs::copy("tests/data/bezdekIris.data", project.join("data/iris.data")).unwrap();
+    let fail = (1, "FAIL data/iris.data: changed, block 1\n".to_string());
+    assert_eq!(run_with_passphrase(&project, &flags, PASSPHRASE), fail);
     // With a wrong passphrase, `ssh-keygen` gives no public key. That is not a verdict.
     let (status, output) = run_with_passphrase(&project, &flags, "not the passphrase");
     assert_eq!(status, 2, "{output}");

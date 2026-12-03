@@ -37,7 +37,7 @@ the project. `verify` compares the project with the newest seal.
 
 | What occurs after the seal | Result of `verify` |
 |---|---|
-| One bit changes in a protected file. | `FAIL`, with the name of the file. |
+| One bit changes in a protected file. | `FAIL`, with the name of the file and the blocks that changed. |
 | A protected file is deleted, or a new file is in a protected folder. | `FAIL`, with the name of the file. |
 | The policy of the project changes. | `FAIL`. The sealed policy decides which files `verify` examines. |
 | A file of the newest seal changes, or the seal is not from the key of the anchor. | `FAIL` or `ERROR`. |
@@ -115,6 +115,9 @@ An agent must not be able to write the anchor or to read the signing key.
 | `ERROR` | 2 | The check is not complete. The line says what to do. |
 
 - The fingerprint in the `PASS` line is the fingerprint that `ssh-keygen -l -f <public key>` shows.
+- The `FAIL` line of a changed file names the blocks that differ, for example `changed, blocks 2-3, 5`.
+  A block is 1 MiB, and the first block is block 1. The line shows 8 ranges at the most.
+- If the size of the file changed, the line also gives the old size and the new size in bytes.
 - After a change that you approve, run `seal` again. `verify` uses the newest seal.
 - The variable `ZEROTRUST_ANCHOR` can give the anchor in place of `--anchor`.
 - A program that reads the verdict uses the status, not the text.
@@ -146,7 +149,7 @@ Now put the second copy in the place of the first, as an agent can do by acciden
 
 The status is 1, and the output is this line:
 
-    FAIL data/iris.data: changed
+    FAIL data/iris.data: changed, block 1
 
 If you approve the change, run `seal` again. Then `verify` gives `PASS seal 2`.
 In this example the anchor is near the project. In real work, an agent must not be able to write it.

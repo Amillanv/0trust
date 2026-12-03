@@ -2,7 +2,7 @@
 
 This file is the law for what zerotrust is. Only the owner changes it. If the code disagrees, the code is wrong.
 
-**Current stage: 1.** Work that is not in the current stage is out of scope.
+**Current stage: 2.** Work that is not in the current stage is out of scope.
 
 ## Purpose
 
@@ -21,6 +21,7 @@ zerotrust examines the work, not the person. An honest user sees one line. It st
 - It links each result to the code, the data, and the actor that made it.
 - A person who is not an engineer can read the verdict and can trust it.
 - It finds an old copy of the anchor. A second place that an agent cannot write keeps the number of the newest seal.
+- The key of the owner can be a hardware key. Such a key needs a touch of the owner for each seal, and an agent cannot copy it.
 
 ## Principles
 
@@ -87,6 +88,30 @@ zerotrust cannot:
 - Find a change that an agent makes and takes back while `verify` runs. `verify` compares the bytes that it reads, one file after the other. It does not show that all files agreed with the seal at the same moment.
 - Stop a change. It finds the change. File permissions and containers stop changes.
 - Protect you from an agent that controls the operating system of the computer that gives the verdict.
+
+### What an agent can do today
+
+The table shows what the owner sees. The second computer is a computer that an agent cannot write,
+for example a CI system. It has the real zerotrust, the anchor, and the data.
+
+| What an agent does | On the computer of the owner | On the second computer |
+|---|---|---|
+| Changes a protected file, the policy, or a file of a seal | `FAIL` | `FAIL` |
+| Puts its own key and its own seals into the anchor | `PASS` with a different fingerprint | Not possible |
+| Deletes the newest seal and puts the old data back | `PASS` with a lower number | Not possible |
+| Gets the passphrase of the owner and makes a seal | `PASS` with a higher number | Not possible |
+| Changes the data, uses it, and puts it back | `PASS` | `PASS`, if the use was on a different computer |
+| Puts a false zerotrust in the place of the real program | The line that the agent wants | Not possible |
+
+A change that is an accident is in the first row. For the other rows on the computer of the owner,
+the owner must compare the fingerprint and the number in the `PASS` line.
+
+On GitHub today:
+- A workflow can examine only the data that it can read. Thus the data must be in the repository, or the workflow must get it from a store.
+- The anchor must be in a place where an agent cannot push, for example a second repository. An agent in the terminal of the owner can use the credentials of the owner.
+- The workflow must get zerotrust from a commit that the owner approved, not from the pull request.
+- zerotrust has no option for an expected fingerprint, and it does not examine if the number of the newest seal went down. The workflow must compare the `PASS` line.
+- `audit` is Stage 3. It is not built.
 
 ## Not goals
 

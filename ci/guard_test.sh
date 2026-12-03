@@ -43,7 +43,9 @@ expect FAIL "an ignored test" 'printf "#[test]\n#[ignore]\nfn b() {}\n" > tests/
 expect FAIL "a symbolic link" 'ln -s main.rs src/link.rs'
 expect FAIL "a path name with a space" 'echo "// x" > "src/a b.rs"'
 expect FAIL "a path name that is not ASCII" 'echo "// x" > "src/$(printf "\303\251").rs"'
-expect FAIL "source that is over the budget" 'seq 1001 | sed "s/^/\/\/ /" > src/big.rs'
+expect FAIL "comments and empty lines are in the budget" 'seq 1200 | sed "s/.*/    \/\/\/ why/" > src/big.rs; seq 1200 | sed "s/.*//" >> src/big.rs'
+expect PASS "source that is at the limit" 'seq 1499 | sed "s/.*/const _: u8 = 0; \/\/ why/" > src/big.rs'
+expect FAIL "source that is over the budget" 'seq 1501 | sed "s/^/\/\/ /" > src/big.rs'
 
 [ "$failures" -eq 0 ] || exit 1
 echo "guard_test: PASS"

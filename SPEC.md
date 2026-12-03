@@ -11,6 +11,9 @@ the report. No person sees each step. zerotrust is an independent check of that 
 It tells you if protected data changed, what changed, and when.
 Deterministic code gives the verdict. The agent that did the work does not.
 
+An agent can change the research code and try ideas. It must not control the evidence that
+judges its work: the protected files and the receipts.
+
 zerotrust examines the work, not the person. An honest user sees one line. It starts with `PASS`.
 
 ## North star
@@ -68,12 +71,23 @@ One word has one meaning.
 |---|---|---|
 | 0 | The repository, the rules, the guardrails. | The checks run on each pull request. |
 | 1 | `init`, `seal`, `verify`. The rule `immutable`. The reader for blocks of bytes: it reads all formats. | A change of one bit in a protected file gives `FAIL`. A change of the policy or the manifest with no new seal gives `FAIL`. A seal that is not the newest seal of the anchor gives `FAIL`. |
-| 2 | The rule `append_only`. The reader for lines (text, CSV). | The verdict names each record that changed. |
+| 2 | Stage 1, made stronger. The expected fingerprint and number for `verify`. The differences in the output of `seal`. The blocks in a `FAIL` line. A tag for each release. | The owner can give `verify` the expected fingerprint and number. A different fingerprint or number gives `FAIL`. `seal` shows each difference from the newest seal before the owner signs. A `FAIL` line names the blocks that changed. The README installs zerotrust from a tag. |
 | 3 | `run` and `audit`. | Each result has a receipt in the anchor. `audit` finds a receipt that is absent or changed. `audit` shows what changed between two seals, and which key made each seal. |
-| 4 | `reproduce`. | A second run of a receipt gives the same results, or zerotrust shows the difference. |
-| 5 and up | One reader in each stage: XLSX, NPZ, OWL, images, and others. A real data set selects the next reader. | The reader is a pure function. It has tests with real files. |
+| 4 | The rule `append_only`. The reader for lines (text, CSV). | The verdict names each record that changed. |
+| 5 | `reproduce`. | A second run of a receipt gives the same results, or zerotrust shows the difference. |
+| 6 and up | One reader in each stage: XLSX, NPZ, OWL, images, and others. A real data set selects the next reader. | The reader is a pure function. It has tests with real files. |
 
 We build one stage at a time. The owner starts each stage. Each stage must obey the principles.
+
+### Later, with no stage
+
+The owner knows these items. They are in no stage. No agent builds one before the owner puts it
+into a stage.
+
+- A file name with a Unicode format character goes to the output with no change. Examples are
+  U+202E and U+2028. Such a character can change what a terminal shows. The status stays correct.
+- On ARM, the hashes do not use the SHA-256 hardware of the processor. The crate `sha2` 0.10
+  uses it only with the feature `asm`, and that feature adds a dependency.
 
 ## Limits
 
@@ -86,6 +100,8 @@ zerotrust cannot:
 - Name the actor of a change that did not go through `zerotrust run`. It shows between which two seals the change occurred.
 - Find an old copy of the anchor. A copy with fewer seals gives `PASS` for the old data. The `PASS` line shows the number of the seal.
 - Find a change that an agent makes and takes back while `verify` runs. `verify` compares the bytes that it reads, one file after the other. It does not show that all files agreed with the seal at the same moment.
+- Find a change of the permissions or of the times of a file. It compares the path and the bytes.
+- Find that an empty protected folder was deleted. The manifest has files only.
 - Stop a change. It finds the change. File permissions and containers stop changes.
 - Protect you from an agent that controls the operating system of the computer that gives the verdict.
 
@@ -95,7 +111,8 @@ Each column is a place where `verify` runs. A result is for the files that this 
 and for no other copy of them.
 
 - The computer of the owner. Often the two assumptions above are not true there: an agent can
-  write the project and the anchor, and it can read the key file.
+  write the project and the anchor, and it can read the key file. It can also put a false
+  `ssh-keygen` in the PATH, and that program gets the passphrase at the next `seal`.
 - A second computer, for example a CI system. An agent cannot write its zerotrust program or its
   anchor. It examines the copy of the data that it gets.
 

@@ -195,8 +195,8 @@ fn sign(
     let count = manifest.matches("\nfile ").count();
     // The block comes from the bytes that the owner signs below, and it comes before
     // `ssh-keygen` runs: the passphrase is the approval. The first seal has no block.
-    if let Some((_, sealed)) = &newest {
-        show_differences(number, sealed, &manifest)?;
+    if let Some(sealed) = &newest {
+        show_differences(number, sealed, policy, &manifest)?;
     }
     let (policy, manifest) = (policy.as_bytes(), manifest.as_bytes());
     let text = seal::text(number, policy, manifest, before.as_deref());
@@ -222,9 +222,16 @@ fn sign(
     Ok(ExitCode::SUCCESS)
 }
 
-/// Shows the block of `seal`: each difference between the newest seal and the new manifest.
+/// Shows the block of `seal`: each difference between the newest seal and the new policy and
+/// manifest. As in `verify`, the policy is a difference if its bytes differ.
 /// No line starts with a path. Thus a file name cannot make a line that looks like a verdict.
-fn show_differences(number: u64, sealed: &[u8], manifest: &str) -> Result<(), String> {
+fn show_differences(
+    number: u64,
+    sealed: &(Vec<u8>, Vec<u8>),
+    policy: &str,
+    manifest: &str,
+) -> Result<(), String> {
+    let (sealed_policy, sealed) = sealed;
     let before = number - 1;
     let fix = "Get the anchor back from a copy, or make a new anchor.";
     let cannot = |what: &str| {
@@ -235,15 +242,19 @@ fn show_differences(number: u64, sealed: &[u8], manifest: &str) -> Result<(), St
     let sealed = std::str::from_utf8(sealed).map_err(|_| cannot("UTF-8 text"))?;
     let differences = manifest::differences(sealed, manifest)
         .map_err(|_| cannot("in the form that this program writes"))?;
-    let word = if differences.len() == 1 {
+    let policy_changed = sealed_policy != policy.as_bytes();
+    let count = differences.len() + usize::from(policy_changed);
+    let word = if count == 1 {
         "difference"
     } else {
         "differences"
     };
-    let count = differences.len();
     line(&format!(
         "From seal {before} to the new seal {number}: {count} {word}"
     ));
+    if policy_changed {
+        line(&format!("~ {}: the policy changed", policy::FILE));
+    }
     for (path, sign, detail) in differences {
         match sign {
             '~' => line(&format!("~ {path}: {detail}")),

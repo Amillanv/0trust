@@ -1970,3 +1970,35 @@ fn seal_adds_nothing_when_it_cannot_show_the_differences() {
         );
     }
 }
+
+/// A changed policy gives a line in the block of `seal`, as in `verify`. It is the first
+/// line of the differences, and the count has it.
+#[test]
+fn seal_shows_a_line_for_a_changed_policy() {
+    let (project, anchor) = sealed_iris_project("seal_block_policy");
+    let fingerprint = real_fingerprint(&owner_key(&anchor).with_extension("pub"));
+    let last = |number: u64| {
+        format!("seal {number} is in the anchor. Protected files: 1. Key: {fingerprint}\n")
+    };
+    // Only the policy changes: one more line that protects nothing new.
+    let policy = project.join("zerotrust.yaml");
+    fs::write(&policy, format!("{IRIS_POLICY}# One more line.\n")).unwrap();
+    let block = format!(
+        "From seal 1 to the new seal 2: 1 difference\n\
+        ~ zerotrust.yaml: the policy changed\n\
+        {}",
+        approve_line(2)
+    );
+    assert_eq!(seal(&project, &anchor), (0, format!("{block}{}", last(2))));
+    // The policy and a file change.
+    fs::write(&policy, IRIS_POLICY).unwrap();
+    fs::copy("tests/data/bezdekIris.data", project.join("data/iris.data")).unwrap();
+    let block = format!(
+        "From seal 2 to the new seal 3: 2 differences\n\
+        ~ zerotrust.yaml: the policy changed\n\
+        ~ data/iris.data: block 1\n\
+        {}",
+        approve_line(3)
+    );
+    assert_eq!(seal(&project, &anchor), (0, format!("{block}{}", last(3))));
+}

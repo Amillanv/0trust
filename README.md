@@ -12,9 +12,13 @@ zerotrust is an attempt to build a framework that separates those responsibiliti
 
 ## Status
 
-Stage 1, not complete. `init`, `seal`, and `verify` work: the owner signs a seal, and `verify`
-gives `PASS`, `FAIL`, or `ERROR`. Not built: zerotrust uses one processor, and its speed is not
-measured. The code is new. Only the owner and AI reviews examined it.
+Stage 1 is built. `init`, `seal`, and `verify` work: the owner signs a seal, and `verify` gives
+`PASS`, `FAIL`, or `ERROR`. The only rule is `immutable`. The code is new. Only the owner and AI
+reviews examined it.
+
+zerotrust reads each byte one time and makes the hashes on all processors. Measured speed of
+`verify`: 3.0 GB in a second. The data set was HIGGS, one file of 8.0 GB. The computer was an
+Apple M3 Pro with 12 processors, with the file in the memory of the system.
 
 [SPEC.md](SPEC.md) gives the purpose, the principles, the stages, and the limits.
 
@@ -176,6 +180,10 @@ The two files in `tests/data/` are copies of the Iris data set from the UCI Mach
 Repository, with no change. Their license is CC BY 4.0, not the license of the code.
 
 Fisher, R. (1936). Iris [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C56C76
+
+The speed in "Status" was measured on the HIGGS data set. It is not in this repository.
+
+Whiteson, D. (2014). HIGGS [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C5V312
 
 ## License
 

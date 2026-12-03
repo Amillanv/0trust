@@ -77,8 +77,9 @@ software from other people. Install zerotrust from a clone of this repository:
     cargo install --locked --path zerotrust
     zerotrust --version
 
-`cargo install --git` does not work for this repository. The repository uses the SHA-256 object
-format of git, and `cargo` 1.85 cannot read that format.
+If the shell does not find `zerotrust`, add `~/.cargo/bin` to the PATH. `cargo install --git` does
+not work for this repository. The repository uses the SHA-256 object format of git, and `cargo`
+1.85 cannot read that format.
 
 To build and not install, run `cargo build --release` in the clone. The program is
 `target/release/zerotrust`.

@@ -244,13 +244,14 @@ fn show_differences(
         .map_err(|_| cannot("in the form that this program writes"))?;
     let policy_changed = sealed_policy != policy.as_bytes();
     let count = differences.len() + usize::from(policy_changed);
-    let word = if count == 1 {
-        "difference"
-    } else {
-        "differences"
+    // With no difference, the owner can sign also. The line says what such a seal does.
+    let what = match count {
+        0 => "no difference. A new seal changes only the number.".to_string(),
+        1 => "1 difference".to_string(),
+        _ => format!("{count} differences"),
     };
     line(&format!(
-        "From seal {before} to the new seal {number}: {count} {word}"
+        "From seal {before} to the new seal {number}: {what}"
     ));
     if policy_changed {
         line(&format!("~ {}: the policy changed", policy::FILE));
@@ -312,11 +313,15 @@ fn verify(flag: Option<&str>) -> Result<ExitCode, String> {
         ));
         return Ok(ExitCode::from(FAIL));
     };
-    let as_text = |bytes: Vec<u8>, name: &str| {
+    let as_text = |bytes: Vec<u8>, name: &str, fix: &str| {
         String::from_utf8(bytes)
-            .map_err(|_| format!("the {name} of seal {number} is not UTF-8 text. Make a new seal."))
+            .map_err(|_| format!("the {name} of seal {number} is not UTF-8 text. {fix}"))
     };
-    let (policy, manifest) = (as_text(policy, "policy")?, as_text(manifest, "manifest")?);
+    // `seal` only compares the bytes of the sealed policy, but it must read the sealed
+    // manifest. Thus a new seal is not possible after a manifest that is not text.
+    let policy = as_text(policy, "policy", "Make a new seal.")?;
+    let fix = "Get the anchor back from a copy, or make a new anchor.";
+    let manifest = as_text(manifest, "manifest", fix)?;
     // An agent can write the policy of the project. Thus `verify` only compares its bytes. The
     // sealed policy decides which files `verify` examines.
     let name = policy::FILE;

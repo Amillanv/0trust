@@ -272,7 +272,7 @@ fn changed(sealed: (&str, &str), now: (&str, &str)) -> String {
 /// The error for a manifest that this program did not write.
 fn bad() -> String {
     let what = "the manifest of the seal is not in the form that this program writes";
-    format!("{what}. Get the anchor back from a copy, or make a new seal.")
+    format!("{what}. Get the anchor back from a copy, or make a new anchor.")
 }
 
 /// Divides the text of a manifest into its files. Gives the size and the hashes of each path.

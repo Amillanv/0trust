@@ -1968,6 +1968,14 @@ fn seal_adds_nothing_when_it_cannot_show_the_differences() {
             !anchor.join("seals/2").exists() && !anchor.join("new").exists(),
             "{name}"
         );
+        // `verify` gives ERROR also. Its line does not say to make a new seal: `seal` stops.
+        let (status, output) = verify(&project, &anchor);
+        assert_eq!(status, 2, "{name}: {output}");
+        let fix = "Get the anchor back from a copy, or make a new anchor.\n";
+        assert!(
+            output.starts_with("ERROR ") && output.contains(cause) && output.ends_with(fix),
+            "{name}: {output}"
+        );
     }
 }
 
@@ -2001,4 +2009,24 @@ fn seal_shows_a_line_for_a_changed_policy() {
         approve_line(3)
     );
     assert_eq!(seal(&project, &anchor), (0, format!("{block}{}", last(3))));
+}
+
+/// A `seal` with no difference shows a warning before the owner signs: a new seal changes
+/// only the number. The owner decides. With the signature, `seal` adds the seal.
+#[test]
+fn seal_with_no_difference_shows_a_warning_and_adds_the_seal() {
+    let (project, anchor) = sealed_iris_project("seal_block_no_difference");
+    let fingerprint = real_fingerprint(&owner_key(&anchor).with_extension("pub"));
+    let expected = format!(
+        "From seal 1 to the new seal 2: no difference. A new seal changes only the number.\n\
+        {}\
+        seal 2 is in the anchor. Protected files: 1. Key: {fingerprint}\n",
+        approve_line(2)
+    );
+    assert_eq!(seal(&project, &anchor), (0, expected));
+    assert!(anchor.join("seals/2/seal").is_file());
+    assert_eq!(
+        fs::read(anchor.join("seals/1/manifest")).unwrap(),
+        fs::read(anchor.join("seals/2/manifest")).unwrap()
+    );
 }

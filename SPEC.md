@@ -165,3 +165,5 @@ The owner made these decisions:
 5. Stage 1 adds two dependencies: `sha2` for the hashes and `ed25519-compact` for the signature check.
 6. zerotrust reads an anchor as a folder. It has no network code. A different tool can copy the
    folder to and from a cloud store.
+7. The reader for blocks of bytes divides a file into blocks of 1048576 bytes (1 MiB). The first
+   block is block 1. Block N starts after the first `(N - 1) * 1048576` bytes of the file.

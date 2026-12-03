@@ -34,7 +34,8 @@ fn main() -> ExitCode {
     })
 }
 
-/// Prints one FAIL line or one ERROR line. It shows a control character as its code. Thus a
+/// Prints one line that can have text from a file or an argument: a FAIL line, an ERROR line,
+/// or a line of the block of `seal`. It shows a control character as its code. Thus a
 /// name or an argument cannot start a new line, and cannot change what a terminal shows:
 /// a line that starts with the word of a verdict comes only from zerotrust.
 fn line(text: &str) {
@@ -177,18 +178,26 @@ fn sign(
     let number = anchor::newest(anchor)? + 1;
     // The owner signs the hash of the newest seal. Thus that seal must be good now: if not,
     // the new seal joins a seal that was changed.
-    let before = match number {
+    let newest = match number {
         1 => None,
-        _ if read_seal(anchor, number - 1, key)?.is_none() => {
-            return Err(format!(
+        _ => Some(read_seal(anchor, number - 1, key)?.ok_or_else(|| {
+            format!(
                 "zerotrust added no seal: seal {} of the anchor is not good for the key of the anchor. Get the anchor back from a copy, or make a new anchor.",
                 number - 1
-            ));
-        }
+            )
+        })?),
+    };
+    let before = match number {
+        1 => None,
         _ => Some(anchor::read(anchor, number - 1, "seal")?),
     };
     let manifest = manifest::build(paths, true)?;
     let count = manifest.matches("\nfile ").count();
+    // The block comes from the bytes that the owner signs below, and it comes before
+    // `ssh-keygen` runs: the passphrase is the approval. The first seal has no block.
+    if let Some((_, sealed)) = &newest {
+        show_differences(number, sealed, &manifest)?;
+    }
     let (policy, manifest) = (policy.as_bytes(), manifest.as_bytes());
     let text = seal::text(number, policy, manifest, before.as_deref());
     let fail = |e: std::io::Error| format!("cannot write seal {number} into the anchor: {e}.");
@@ -211,6 +220,40 @@ fn sign(
     anchor::finish(anchor, new, number).map_err(fail)?;
     println!("seal {number} is in the anchor. Protected files: {count}. Key: {fingerprint}");
     Ok(ExitCode::SUCCESS)
+}
+
+/// Shows the block of `seal`: each difference between the newest seal and the new manifest.
+/// No line starts with a path. Thus a file name cannot make a line that looks like a verdict.
+fn show_differences(number: u64, sealed: &[u8], manifest: &str) -> Result<(), String> {
+    let before = number - 1;
+    let fix = "Get the anchor back from a copy, or make a new anchor.";
+    let cannot = |what: &str| {
+        format!(
+            "zerotrust added no seal: the manifest of seal {before} is not {what}. zerotrust cannot show the differences. {fix}"
+        )
+    };
+    let sealed = std::str::from_utf8(sealed).map_err(|_| cannot("UTF-8 text"))?;
+    let differences = manifest::differences(sealed, manifest)
+        .map_err(|_| cannot("in the form that this program writes"))?;
+    let word = if differences.len() == 1 {
+        "difference"
+    } else {
+        "differences"
+    };
+    let count = differences.len();
+    line(&format!(
+        "From seal {before} to the new seal {number}: {count} {word}"
+    ));
+    for (path, sign, detail) in differences {
+        match sign {
+            '~' => line(&format!("~ {path}: {detail}")),
+            _ => line(&format!("{sign} {path}")),
+        }
+    }
+    line(&format!(
+        "To approve seal {number}, give your passphrase. To stop, press Enter with no passphrase."
+    ));
+    Ok(())
 }
 
 /// Reads the public key of the owner from the anchor. Gives the blob of the key.
@@ -276,8 +319,13 @@ fn verify(flag: Option<&str>) -> Result<ExitCode, String> {
         line(&format!("FAIL {name}: {what}"));
     }
     let now = manifest::build(&policy::parse(&policy)?, false)?;
-    for (path, difference) in manifest::differences(&manifest, &now)? {
-        line(&format!("FAIL {path}: {difference}"));
+    for (path, sign, detail) in manifest::differences(&manifest, &now)? {
+        let what = match sign {
+            '+' => "new file".to_string(),
+            '-' => "absent".to_string(),
+            _ => format!("changed, {detail}"),
+        };
+        line(&format!("FAIL {path}: {what}"));
         failed = true;
     }
     if failed {

@@ -1858,3 +1858,115 @@ fn more_ranges_than_the_maximum_gives_the_number_of_the_other_ranges() {
         assert_eq!(verify_big(&project, &anchor, &changed), fail);
     }
 }
+
+/// The last line of the block of `seal`, for the seal with this number.
+fn approve_line(number: u64) -> String {
+    format!(
+        "To approve seal {number}, give your passphrase. To stop, press Enter with no passphrase.\n"
+    )
+}
+
+/// Makes the Iris project with one more file, seals it, and then makes three differences:
+/// a changed file, a new file, and an absent file. Gives the block that `seal` must show.
+fn project_with_three_differences(name: &str) -> (PathBuf, PathBuf, String) {
+    let (project, anchor) = iris_project(name);
+    fs::write(project.join("data/old.csv"), "old").unwrap();
+    assert_eq!(seal(&project, &anchor).0, 0);
+    fs::copy("tests/data/bezdekIris.data", project.join("data/iris.data")).unwrap();
+    fs::write(project.join("data/new.csv"), "new").unwrap();
+    fs::remove_file(project.join("data/old.csv")).unwrap();
+    let block = format!(
+        "From seal 1 to the new seal 2: 3 differences\n\
+        ~ data/iris.data: block 1\n\
+        + data/new.csv\n\
+        - data/old.csv\n\
+        {}",
+        approve_line(2)
+    );
+    (project, anchor, block)
+}
+
+/// Before the owner signs, `seal` shows each difference from the newest seal: `~` for a
+/// changed file, `+` for a new file, and `-` for an absent file. The order is the order of
+/// `verify`. No line starts with a path or with the word of a verdict.
+#[test]
+fn seal_shows_each_difference_from_the_newest_seal_before_the_line_of_the_new_seal() {
+    let (project, anchor, block) = project_with_three_differences("seal_block");
+    let fingerprint = real_fingerprint(&owner_key(&anchor).with_extension("pub"));
+    let last = format!("seal 2 is in the anchor. Protected files: 2. Key: {fingerprint}\n");
+    assert_eq!(seal(&project, &anchor), (0, format!("{block}{last}")));
+    // One difference: the word is `difference`. The detail is the detail of `verify`.
+    let file = project.join("data/iris.data");
+    let mut bytes = fs::read(&file).unwrap();
+    bytes.push(b'\n');
+    fs::write(&file, bytes).unwrap();
+    let block = format!(
+        "From seal 2 to the new seal 3: 1 difference\n\
+        ~ data/iris.data: size 4551 to 4552 (+1), block 1\n\
+        {}",
+        approve_line(3)
+    );
+    let last = format!("seal 3 is in the anchor. Protected files: 2. Key: {fingerprint}\n");
+    assert_eq!(seal(&project, &anchor), (0, format!("{block}{last}")));
+}
+
+/// The block comes before `ssh-keygen` runs. Here `ssh-keygen` does not sign: the block is in
+/// the output, the last line is the ERROR line, and the anchor has no new seal.
+#[cfg(unix)]
+#[test]
+fn seal_shows_the_differences_before_ssh_keygen_runs() {
+    use std::os::unix::fs::PermissionsExt;
+    let (project, anchor, block) = project_with_three_differences("seal_block_no_signature");
+    let tools = anchor.with_file_name("tools");
+    fs::create_dir(&tools).unwrap();
+    fs::write(tools.join("ssh-keygen"), "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(tools.join("ssh-keygen"), fs::Permissions::from_mode(0o755)).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
+    command.args(["seal", "--anchor", anchor.to_str().unwrap(), "--key"]);
+    command.arg(owner_key(&anchor)).current_dir(&project);
+    command.env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
+    let (status, output) = finish(command);
+    assert_eq!(status, 2, "{output}");
+    let error = output.strip_prefix(block.as_str()).expect(&output);
+    assert!(
+        error.starts_with("ERROR ") && error.contains("did not sign"),
+        "{output}"
+    );
+    assert_eq!(error.lines().count(), 1, "{output}");
+    assert!(!anchor.join("seals/2").exists() && !anchor.join("new").exists());
+}
+
+/// The owner signed a manifest that this program cannot read. `seal` cannot show the
+/// differences from it. Thus it adds no seal: the owner does not sign what zerotrust did not show.
+#[test]
+fn seal_adds_nothing_when_it_cannot_show_the_differences() {
+    let head = "zerotrust manifest 1\nblock 1048576\n";
+    let record = format!("file 4551 data/iris.data\n{IRIS_HASH}\n");
+    let cases = [
+        // Two records for one path.
+        (
+            "form",
+            format!("{head}{record}{record}").into_bytes(),
+            "not in the form",
+        ),
+        ("utf8", vec![0xff, 0xfe], "not UTF-8 text"),
+    ];
+    for (name, manifest, cause) in cases {
+        let (project, anchor) = sealed_iris_project(&format!("seal_cannot_show_{name}"));
+        fs::write(anchor.join("seals/1/manifest"), manifest).unwrap();
+        // The signature is for this manifest. If not, `seal` stops at the signature.
+        sign_by_hand(&anchor, 1, &owner_key(&anchor), NAMESPACE);
+        let (status, output) = seal(&project, &anchor);
+        assert_eq!(status, 2, "{name}: {output}");
+        let start = "ERROR zerotrust added no seal: the manifest of seal 1 is ";
+        assert!(
+            output.starts_with(start) && output.contains(cause),
+            "{name}: {output}"
+        );
+        assert_eq!(output.lines().count(), 1, "{name}: {output}");
+        assert!(
+            !anchor.join("seals/2").exists() && !anchor.join("new").exists(),
+            "{name}"
+        );
+    }
+}

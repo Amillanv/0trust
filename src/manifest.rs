@@ -182,9 +182,13 @@ fn read(
     Ok(sizes)
 }
 
-/// Compares a sealed manifest with the manifest of the project now. Gives the path of each
-/// file that differs, and how it differs, in byte order of the path.
-pub fn differences<'a>(sealed: &'a str, now: &'a str) -> Result<Vec<(&'a str, String)>, String> {
+/// One difference of a file: the path, a sign, and the detail. The sign is `+` for a new file,
+/// `-` for an absent file, and `~` for a changed file. Only a changed file has a detail.
+pub type Difference<'a> = (&'a str, char, String);
+
+/// Compares a sealed manifest with the manifest of the project now. Gives each file that
+/// differs, in byte order of the path.
+pub fn differences<'a>(sealed: &'a str, now: &'a str) -> Result<Vec<Difference<'a>>, String> {
     // This program wrote `now`. Thus only the same bytes mean no difference, and a sealed
     // manifest in a different form can never be equal to the data. The data with no change
     // stops here: the work below is only for a difference.
@@ -196,12 +200,12 @@ pub fn differences<'a>(sealed: &'a str, now: &'a str) -> Result<Vec<(&'a str, St
     for (path, record) in &sealed {
         match now.get(path) {
             Some(other) if other == record => {}
-            Some(other) => lines.push((*path, changed(*record, *other))),
-            None => lines.push((*path, "absent".to_string())),
+            Some(other) => lines.push((*path, '~', changed(*record, *other))),
+            None => lines.push((*path, '-', String::new())),
         }
     }
     for path in now.keys().filter(|path| !sealed.contains_key(*path)) {
-        lines.push((*path, "new file".to_string()));
+        lines.push((*path, '+', String::new()));
     }
     lines.sort_unstable();
     if lines.is_empty() {
@@ -213,14 +217,14 @@ pub fn differences<'a>(sealed: &'a str, now: &'a str) -> Result<Vec<(&'a str, St
 /// The maximum number of ranges in one line. Thus the text after the path has a limit.
 const RANGES: usize = 8;
 
-/// Says how a file changed: the two sizes and their difference if they differ, and the blocks
-/// that differ, as ranges. Each record is the size and the hashes of the file. One hash line is one block, and
+/// Gives the detail of a changed file: the two sizes and their difference if they differ, and
+/// the blocks that differ, as ranges. Each record is the size and the hashes of the file. One hash line is one block, and
 /// the first block is block 1. A block differs if its hash differs, or if only one of the two
 /// files has it. This function does not find a byte that moved the blocks after it.
 fn changed(sealed: (&str, &str), now: (&str, &str)) -> String {
-    let mut text = String::from("changed");
+    let mut parts = Vec::new();
     if sealed.0 != now.0 {
-        text.push_str(&format!(", size {} to {}", sealed.0, now.0));
+        let mut sizes = format!("size {} to {}", sealed.0, now.0);
         // The difference is only for two numbers. This program writes a number, but the owner
         // can sign a manifest that this program did not write.
         if let (Ok(old), Ok(new)) = (sealed.0.parse::<u64>(), now.0.parse::<u64>()) {
@@ -228,8 +232,9 @@ fn changed(sealed: (&str, &str), now: (&str, &str)) -> String {
                 true => ('+', new - old),
                 false => ('-', old - new),
             };
-            text.push_str(&format!(" ({sign}{difference})"));
+            sizes.push_str(&format!(" ({sign}{difference})"));
         }
+        parts.push(sizes);
     }
     // `split` and not `lines`: two lists of hashes that differ always give a range.
     let (mut sealed, mut now) = (sealed.1.split('\n'), now.1.split('\n'));
@@ -259,9 +264,9 @@ fn changed(sealed: (&str, &str), now: (&str, &str)) -> String {
         shown.push(format!("and {more} more {word}"));
     }
     if !shown.is_empty() {
-        text.push_str(&format!(", {word} {}", shown.join(", ")));
+        parts.push(format!("{word} {}", shown.join(", ")));
     }
-    text
+    parts.join(", ")
 }
 
 /// The error for a manifest that this program did not write.

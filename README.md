@@ -117,7 +117,7 @@ An agent must not be able to write the anchor or to read the signing key.
 - The fingerprint in the `PASS` line is the fingerprint that `ssh-keygen -l -f <public key>` shows.
 - The `FAIL` line of a changed file names the blocks that differ, for example `changed, blocks 2-3, 5`.
   A block is 1 MiB, and the first block is block 1. The line shows 8 ranges at the most.
-- If the size of the file changed, the line also gives the old size and the new size in bytes.
+- If the size of the file changed, the line also gives the two sizes and their difference in bytes: `size 5242880 to 5242881 (+1)`.
 - After a change that you approve, run `seal` again. `verify` uses the newest seal.
 - The variable `ZEROTRUST_ANCHOR` can give the anchor in place of `--anchor`.
 - A program that reads the verdict uses the status, not the text.

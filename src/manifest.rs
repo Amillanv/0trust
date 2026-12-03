@@ -213,14 +213,23 @@ pub fn differences<'a>(sealed: &'a str, now: &'a str) -> Result<Vec<(&'a str, St
 /// The maximum number of ranges in one line. Thus the text after the path has a limit.
 const RANGES: usize = 8;
 
-/// Says how a file changed: the two sizes if they differ, and the blocks that differ, as
-/// ranges. Each record is the size and the hashes of the file. One hash line is one block, and
+/// Says how a file changed: the two sizes and their difference if they differ, and the blocks
+/// that differ, as ranges. Each record is the size and the hashes of the file. One hash line is one block, and
 /// the first block is block 1. A block differs if its hash differs, or if only one of the two
 /// files has it. This function does not find a byte that moved the blocks after it.
 fn changed(sealed: (&str, &str), now: (&str, &str)) -> String {
     let mut text = String::from("changed");
     if sealed.0 != now.0 {
         text.push_str(&format!(", size {} to {}", sealed.0, now.0));
+        // The difference is only for two numbers. This program writes a number, but the owner
+        // can sign a manifest that this program did not write.
+        if let (Ok(old), Ok(new)) = (sealed.0.parse::<u64>(), now.0.parse::<u64>()) {
+            let (sign, difference) = match new >= old {
+                true => ('+', new - old),
+                false => ('-', old - new),
+            };
+            text.push_str(&format!(" ({sign}{difference})"));
+        }
     }
     // `split` and not `lines`: two lists of hashes that differ always give a range.
     let (mut sealed, mut now) = (sealed.1.split('\n'), now.1.split('\n'));

@@ -79,6 +79,15 @@ pub fn fingerprint(blob: &[u8]) -> String {
     format!("SHA256:{}", encode(&Sha256::digest(blob)))
 }
 
+/// Says if a text has the form of the fingerprint that `fingerprint` gives: `SHA256:`, and
+/// then the 43 signs of base64 for 32 bytes, with no padding.
+pub fn is_fingerprint(text: &str) -> bool {
+    let body = text
+        .strip_prefix("SHA256:")
+        .filter(|body| !body.contains('='));
+    body.and_then(decode).is_some_and(|bytes| bytes.len() == 32)
+}
+
 /// Gives the SHA-256 of bytes as 64 hex characters.
 pub fn sha256(bytes: &[u8]) -> String {
     let mut hex = String::new();

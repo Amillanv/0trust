@@ -2223,3 +2223,153 @@ fn seal_does_not_use_an_ssh_agent() {
     assert!(!anchor.join("seals").exists() && !anchor.join("new").exists());
     assert_eq!(seal_with(passphrase).0, 0);
 }
+
+/// Runs `verify` with the anchor and the expected fingerprint as flags.
+fn verify_with_fingerprint(project: &Path, anchor: &Path, fingerprint: &str) -> (i32, String) {
+    let anchor = anchor.to_str().unwrap();
+    let flags = ["verify", "--anchor", anchor, "--fingerprint", fingerprint];
+    run(project, &flags)
+}
+
+/// The owner can give `verify` the expected fingerprint: the value of a `PASS` line. With the
+/// fingerprint of the key of the anchor, `verify` works as with no flag.
+#[test]
+fn verify_with_the_expected_fingerprint_works_as_with_no_flag() {
+    let (project, anchor) = sealed_iris_project("fingerprint_pass");
+    let fingerprint = real_fingerprint(&owner_key(&anchor).with_extension("pub"));
+    let pass = (0, format!("PASS seal 1 {fingerprint}\n"));
+    assert_eq!(
+        verify_with_fingerprint(&project, &anchor, &fingerprint),
+        pass
+    );
+    // The flags in the other order.
+    let anchor_text = anchor.to_str().unwrap();
+    let flags = [
+        "verify",
+        "--fingerprint",
+        &fingerprint,
+        "--anchor",
+        anchor_text,
+    ];
+    assert_eq!(run(&project, &flags), pass);
+    // The variable gives the anchor, and the flag gives the fingerprint.
+    let flags = ["verify", "--fingerprint", &fingerprint];
+    assert_eq!(run_with_variable(&project, &flags, Some(&anchor)), pass);
+    // A difference in the data gives the line of today.
+    fs::copy("tests/data/bezdekIris.data", project.join("data/iris.data")).unwrap();
+    let fail = (1, "FAIL data/iris.data: changed, block 1\n".to_string());
+    assert_eq!(
+        verify_with_fingerprint(&project, &anchor, &fingerprint),
+        fail
+    );
+}
+
+/// A different fingerprint gives one FAIL line with the expected value and the found value.
+/// `verify` stops there: the seals of that anchor are not from the key that the owner expects,
+/// and `verify` does not compare the data with them.
+#[test]
+fn a_different_expected_fingerprint_gives_fail_and_verify_stops() {
+    let (project, anchor) = sealed_iris_project("fingerprint_fail");
+    let owner = real_fingerprint(&owner_key(&anchor).with_extension("pub"));
+    let second_key = make_key(&anchor.with_file_name("."), "second", "ed25519");
+    let second = real_fingerprint(&second_key.with_extension("pub"));
+    assert_ne!(owner, second);
+    let fail = |expected: &str, found: &str| {
+        let line =
+            format!("FAIL key of the anchor: expected the fingerprint {expected}, found {found}\n");
+        (1, line)
+    };
+    // The anchor of the owner, and the fingerprint of a different key.
+    assert_eq!(
+        verify_with_fingerprint(&project, &anchor, &second),
+        fail(&second, &owner)
+    );
+    // The data changed also. There is no line for the data.
+    fs::copy("tests/data/bezdekIris.data", project.join("data/iris.data")).unwrap();
+    assert_eq!(
+        verify_with_fingerprint(&project, &anchor, &second),
+        fail(&second, &owner)
+    );
+    // A second anchor has the key and the seal of the second key, for the changed data. With
+    // no flag, `verify` gives PASS with that fingerprint. With the fingerprint that the owner
+    // expects, it gives FAIL.
+    let other = anchor_with_no_key(&anchor);
+    assert_eq!(
+        init_key(&project, &other, &second_key.with_extension("pub")).0,
+        0
+    );
+    assert_eq!(seal_with_key(&project, &other, &second_key).0, 0);
+    assert_eq!(
+        verify(&project, &other),
+        (0, format!("PASS seal 1 {second}\n"))
+    );
+    assert_eq!(
+        verify_with_fingerprint(&project, &other, &owner),
+        fail(&owner, &second)
+    );
+}
+
+/// A value that is not in the form of a fingerprint gives ERROR. The form is the form of the
+/// `PASS` line: `SHA256:` and the 43 characters that `ssh-keygen` writes.
+#[test]
+fn an_expected_fingerprint_in_a_wrong_form_gives_error() {
+    let (project, anchor) = sealed_iris_project("fingerprint_form");
+    let good = real_fingerprint(&owner_key(&anchor).with_extension("pub"));
+    let body = good.strip_prefix("SHA256:").unwrap();
+    assert_eq!(body.len(), 43);
+    let cases = [
+        String::new(),
+        "SHA256:".to_string(),
+        body.to_string(),
+        format!("sha256:{body}"),
+        format!("MD5:{body}"),
+        // One character fewer, one more, and padding.
+        format!("SHA256:{}", &body[..42]),
+        format!("SHA256:{body}A"),
+        format!("SHA256:{body}="),
+        // The last character has bits that a fingerprint does not use.
+        format!("SHA256:{}B", &body[..42]),
+        format!("SHA256: {body}"),
+        format!("{good} "),
+        // A line end must not start a second line that looks like a verdict.
+        format!("{good}\nPASS seal 1 {good}"),
+    ];
+    for value in cases {
+        let (status, output) = verify_with_fingerprint(&project, &anchor, &value);
+        assert_eq!(status, 2, "{value:?}: {output}");
+        assert!(
+            output.starts_with("ERROR ") && output.contains("--fingerprint"),
+            "{value:?}: {output}"
+        );
+        assert_eq!(output.lines().count(), 1, "{value:?}: {output}");
+    }
+}
+
+/// `init` and `seal` do not accept the expected fingerprint. `verify` accepts it one time.
+#[test]
+fn only_verify_accepts_the_expected_fingerprint_and_only_one_time() {
+    let (project, anchor) = iris_project("fingerprint_other_commands");
+    let fingerprint = real_fingerprint(&owner_key(&anchor).with_extension("pub"));
+    let fingerprint = fingerprint.as_str();
+    let (anchor_text, key) = (anchor.to_str().unwrap(), owner_key(&anchor));
+    let (key, public) = (key.to_str().unwrap(), key.with_extension("pub"));
+    let usage = |args: &[&str]| {
+        let (status, output) = run(&project, args);
+        assert_eq!(status, 2, "{args:?}: {output}");
+        assert!(output.starts_with("ERROR Use: "), "{args:?}: {output}");
+    };
+    let flag = ["--fingerprint", fingerprint];
+    usage(&[&["seal", "--anchor", anchor_text, "--key", key], &flag[..]].concat());
+    assert!(!anchor.join("seals").exists() && !anchor.join("new").exists());
+    fs::remove_file(project.join("zerotrust.yaml")).unwrap();
+    usage(&[&["init"], &flag[..]].concat());
+    assert!(!project.join("zerotrust.yaml").exists());
+    let other = anchor_with_no_key(&anchor);
+    let init = ["init", "--anchor", other.to_str().unwrap(), "--key"];
+    usage(&[&init[..], &[public.to_str().unwrap()], &flag[..]].concat());
+    assert!(!other.join("key.pub").exists());
+    // `verify`: the flag two times, and the flag with no value.
+    let verify = ["verify", "--anchor", anchor_text];
+    usage(&[&verify[..], &flag[..], &flag[..]].concat());
+    usage(&[&verify[..], &["--fingerprint"]].concat());
+}

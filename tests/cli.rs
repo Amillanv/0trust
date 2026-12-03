@@ -173,7 +173,7 @@ fn verify_gives_fail_for_the_second_iris_copy_and_names_the_file() {
     fs::copy("tests/data/bezdekIris.data", project.join("data/iris.data")).unwrap();
     let (status, output) = verify(&project, &anchor);
     assert_eq!(status, 1);
-    assert_eq!(output, "FAIL data/iris.data: changed\n");
+    assert_eq!(output, "FAIL data/iris.data: changed, block 1\n");
 }
 
 #[test]
@@ -185,7 +185,7 @@ fn one_changed_bit_gives_fail() {
     fs::write(&file, bytes).unwrap();
     let (status, output) = verify(&project, &anchor);
     assert_eq!(status, 1);
-    assert_eq!(output, "FAIL data/iris.data: changed\n");
+    assert_eq!(output, "FAIL data/iris.data: changed, block 1\n");
 }
 
 #[test]
@@ -222,7 +222,8 @@ fn verify_gives_each_difference_in_byte_order_of_the_path() {
     fs::write(project.join("data/b.csv"), "new").unwrap();
     let (status, output) = verify(&project, &anchor);
     assert_eq!(status, 1);
-    let expected = "FAIL data/a.csv: absent\nFAIL data/b.csv: new file\nFAIL data/z.csv: changed\n";
+    let expected =
+        "FAIL data/a.csv: absent\nFAIL data/b.csv: new file\nFAIL data/z.csv: changed, block 1\n";
     assert_eq!(output, expected);
 }
 
@@ -288,14 +289,14 @@ fn a_changed_policy_gives_fail_and_the_line_names_the_policy() {
     assert_eq!(status, 1);
     assert_eq!(
         output,
-        "FAIL zerotrust.yaml: the policy changed\nFAIL data/iris.data: changed\n"
+        "FAIL zerotrust.yaml: the policy changed\nFAIL data/iris.data: changed, block 1\n"
     );
     fs::remove_file(&policy).unwrap();
     let (status, output) = verify(&project, &anchor);
     assert_eq!(status, 1);
     assert_eq!(
         output,
-        "FAIL zerotrust.yaml: absent\nFAIL data/iris.data: changed\n"
+        "FAIL zerotrust.yaml: absent\nFAIL data/iris.data: changed, block 1\n"
     );
 }
 
@@ -313,7 +314,7 @@ fn verify_uses_the_newest_seal() {
     fs::copy("tests/data/iris.data", project.join("data/iris.data")).unwrap();
     let (status, output) = verify(&project, &anchor);
     assert_eq!(status, 1);
-    assert_eq!(output, "FAIL data/iris.data: changed\n");
+    assert_eq!(output, "FAIL data/iris.data: changed, block 1\n");
 }
 
 /// A check that cannot finish is an ERROR, also when a difference was found before.
@@ -991,7 +992,7 @@ fn a_seal_that_did_not_end_stops_the_next_seal_but_not_verify() {
     fs::copy("tests/data/bezdekIris.data", project.join("data/iris.data")).unwrap();
     let (status, output) = verify(&project, &anchor);
     assert_eq!(status, 1);
-    assert_eq!(output, "FAIL data/iris.data: changed\n");
+    assert_eq!(output, "FAIL data/iris.data: changed, block 1\n");
     // The owner deletes the folder. Then `seal` adds seal 2 and leaves no folder `new`.
     fs::remove_dir_all(anchor.join("new")).unwrap();
     let (_, output) = seal(&project, &anchor);
@@ -1342,7 +1343,7 @@ fn an_old_seal_gives_fail_and_an_old_seal_in_the_project_changes_nothing() {
     assert_eq!(verify(&project, &anchor).0, 0);
     // An agent puts back all of A. Seal A is good, but it is not the newest seal.
     state("tests/data/iris.data", IRIS_POLICY);
-    let lines = "FAIL zerotrust.yaml: the policy changed\nFAIL data/iris.data: changed\n";
+    let lines = "FAIL zerotrust.yaml: the policy changed\nFAIL data/iris.data: changed, block 1\n";
     assert_eq!(verify(&project, &anchor), (1, lines.to_string()));
     // The project is in state B. The files of seal A are in the project, and a `key.pub` of a
     // different key. `verify` does not use a key, a seal, or a manifest from the project.
@@ -1718,9 +1719,58 @@ fn seal_gives_error_for_a_file_that_the_system_makes() {
     ] {
         let file = project.join("data").join(name);
         fs::write(&file, "Data").unwrap();
-        let fail = (1, format!("FAIL data/{name}: changed\n"));
+        let fail = (1, format!("FAIL data/{name}: changed, block 1\n"));
         assert_eq!(verify(&project, &anchor), fail, "{name}");
         fs::write(&file, "data").unwrap();
     }
     assert_eq!(verify(&project, &anchor).0, 0);
+}
+
+/// The size of one block. The tests write it again here: they do not read it from the program.
+const BLOCK: usize = 1 << 20;
+
+/// Makes the Iris project with one more file, `data/big.bin`, and seals it. The file has this
+/// number of full blocks. Each byte of block 1 is 1, each byte of block 2 is 2, and so on.
+/// Gives the project, the anchor, and the bytes of the file.
+fn sealed_blocks_project(name: &str, blocks: u8) -> (PathBuf, PathBuf, Vec<u8>) {
+    let (project, anchor) = iris_project(name);
+    let bytes: Vec<u8> = (1..=blocks)
+        .flat_map(|number| vec![number; BLOCK])
+        .collect();
+    fs::write(project.join("data/big.bin"), &bytes).unwrap();
+    assert_eq!(seal(&project, &anchor).0, 0);
+    (project, anchor, bytes)
+}
+
+/// Writes these bytes as `data/big.bin`, and gives the result of `verify`.
+fn verify_big(project: &Path, anchor: &Path, bytes: &[u8]) -> (i32, String) {
+    fs::write(project.join("data/big.bin"), bytes).unwrap();
+    verify(project, anchor)
+}
+
+/// A `FAIL` line names the blocks that differ. A block is 1 MiB, and the first block is
+/// block 1. The Iris file has no change, and it gets no line.
+#[test]
+fn one_changed_byte_in_block_3_of_5_names_only_block_3() {
+    let (project, anchor, bytes) = sealed_blocks_project("blocks_one_byte", 5);
+    // The first byte of block 3, and then its last byte: the two ends of the block.
+    for index in [2 * BLOCK, 3 * BLOCK - 1] {
+        let mut changed = bytes.clone();
+        changed[index] ^= 1;
+        let fail = (1, "FAIL data/big.bin: changed, block 3\n".to_string());
+        assert_eq!(verify_big(&project, &anchor, &changed), fail, "{index}");
+    }
+    // The sealed bytes come back: no difference.
+    assert_eq!(verify_big(&project, &anchor, &bytes).0, 0);
+}
+
+/// Blocks that are one after the other give one range.
+#[test]
+fn changed_blocks_2_3_and_5_give_two_ranges() {
+    let (project, anchor, mut bytes) = sealed_blocks_project("blocks_two_ranges", 5);
+    for block in [2, 3, 5] {
+        bytes[(block - 1) * BLOCK + 7] ^= 1;
+    }
+    let fail = (1, "FAIL data/big.bin: changed, blocks 2-3, 5\n".to_string());
+    assert_eq!(verify_big(&project, &anchor, &bytes), fail);
 }

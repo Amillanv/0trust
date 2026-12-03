@@ -2030,3 +2030,50 @@ fn seal_with_no_difference_shows_a_warning_and_adds_the_seal() {
         fs::read(anchor.join("seals/2/manifest")).unwrap()
     );
 }
+
+/// `seal` makes the manifest one time: it compares these bytes, shows the block from them,
+/// and signs them. Here the data changes while `ssh-keygen` runs. The seal has the hashes that
+/// the block showed, and not the later change. Thus `verify` finds the later change.
+#[cfg(unix)]
+#[test]
+fn seal_signs_the_manifest_that_it_compared_and_not_a_later_change() {
+    use std::os::unix::fs::PermissionsExt;
+    let (project, anchor) = sealed_iris_project("seal_one_manifest");
+    fs::copy("tests/data/bezdekIris.data", project.join("data/iris.data")).unwrap();
+    // This program changes a file and adds a file, and then it runs the real `ssh-keygen`.
+    // `seal` runs it in the project folder, after the block.
+    let tools = anchor.with_file_name("tools");
+    fs::create_dir(&tools).unwrap();
+    let script = "#!/bin/sh\necho late >> data/iris.data\necho late > data/late.csv\n\
+        PATH=/usr/bin:/bin exec ssh-keygen \"$@\"\n";
+    fs::write(tools.join("ssh-keygen"), script).unwrap();
+    fs::set_permissions(tools.join("ssh-keygen"), fs::Permissions::from_mode(0o755)).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
+    command.args(["seal", "--anchor", anchor.to_str().unwrap(), "--key"]);
+    command.arg(owner_key(&anchor)).current_dir(&project);
+    command.env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
+    let fingerprint = real_fingerprint(&owner_key(&anchor).with_extension("pub"));
+    let expected = format!(
+        "From seal 1 to the new seal 2: 1 difference\n\
+        ~ data/iris.data: block 1\n\
+        {}\
+        seal 2 is in the anchor. Protected files: 1. Key: {fingerprint}\n",
+        approve_line(2)
+    );
+    assert_eq!(finish(command), (0, expected));
+    // The program did run: the later change is on the disk.
+    assert!(project.join("data/late.csv").is_file());
+    // The manifest of the seal is the manifest of the second Iris copy, with the hash from
+    // `shasum`. It has no part of the later change.
+    let manifest = format!(
+        "zerotrust manifest 1\nblock 1048576\nfile 4551 data/iris.data\n{}\n",
+        sha256_of(Path::new("tests/data/bezdekIris.data"))
+    );
+    assert_eq!(
+        fs::read_to_string(anchor.join("seals/2/manifest")).unwrap(),
+        manifest
+    );
+    let lines = "FAIL data/iris.data: changed, size 4551 to 4556 (+5), block 1\n\
+        FAIL data/late.csv: new file\n";
+    assert_eq!(verify(&project, &anchor), (1, lines.to_string()));
+}

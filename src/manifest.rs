@@ -27,7 +27,7 @@ pub fn build(paths: &[String], must_exist: bool) -> Result<String, String> {
     // This thread reads each byte one time. The other threads make the hashes, on all
     // processors (SPEC.md, principle 7). A channel with a limit keeps the memory small.
     let workers = std::thread::available_parallelism().map_or(1, |count| count.get());
-    let (blocks, work) = mpsc::sync_channel::<(usize, Vec<u8>)>(2 * workers);
+    let (blocks, work) = mpsc::sync_channel::<(u64, Vec<u8>)>(2 * workers);
     let (work, (done, hashes)) = (Mutex::new(work), mpsc::channel());
     let sizes = std::thread::scope(|scope| {
         for _ in 0..workers {
@@ -46,13 +46,15 @@ pub fn build(paths: &[String], must_exist: bool) -> Result<String, String> {
         read(&files, blocks)
     })?;
     // The hashes come in each order. The number of the block puts them in the order of the data.
-    let mut hashes: Vec<(usize, String)> = hashes.iter().collect();
+    let mut hashes: Vec<(u64, String)> = hashes.iter().collect();
     hashes.sort_unstable();
-    let mut hashes = hashes.into_iter();
+    let mut hashes = hashes.into_iter().peekable();
     let mut text = format!("zerotrust manifest 1\nblock {BLOCK}\n");
-    for (path, (size, count)) in files.iter().zip(sizes) {
+    for (path, (size, end)) in files.iter().zip(sizes) {
         text.push_str(&format!("file {size} {path}\n"));
-        for (_, hash) in hashes.by_ref().take(count) {
+        // A file has the blocks with a number below `end`. The numbers have 64 bits on each
+        // computer: a count of blocks cannot go back to zero.
+        while let Some((_, hash)) = hashes.next_if(|(number, _)| *number < end) {
             text.push_str(&format!("{hash}\n"));
         }
     }
@@ -140,16 +142,16 @@ fn walk(folder: &str, files: &mut Vec<String>) -> Result<(), String> {
 }
 
 /// Reads each file one time and gives each block to the workers, with a number in the order
-/// of the data. Gives the size and the number of blocks of each file.
+/// of the data. Gives the size of each file, and the number that comes after its last block.
 fn read(
     files: &[String],
-    blocks: mpsc::SyncSender<(usize, Vec<u8>)>,
-) -> Result<Vec<(u64, usize)>, String> {
+    blocks: mpsc::SyncSender<(u64, Vec<u8>)>,
+) -> Result<Vec<(u64, u64)>, String> {
     let (mut sizes, mut number) = (Vec::new(), 0);
     for path in files {
         let fail = |e: std::io::Error| format!("cannot read `{path}`: {e}.");
         let mut file = fs::File::open(path).map_err(fail)?;
-        let (mut size, mut count) = (0, 0);
+        let mut size = 0;
         loop {
             let mut block = Vec::with_capacity(BLOCK as usize);
             let bytes = (&mut file)
@@ -159,13 +161,13 @@ fn read(
             if bytes > 0 {
                 let stopped = |_| "a thread that makes hashes stopped. Run the command again.";
                 blocks.send((number, block)).map_err(stopped)?;
-                (number, count, size) = (number + 1, count + 1, size + bytes);
+                (number, size) = (number + 1, size + bytes);
             }
             if bytes < BLOCK {
                 break;
             }
         }
-        sizes.push((size, count));
+        sizes.push((size, number));
     }
     Ok(sizes)
 }

@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
+use std::sync::{Mutex, mpsc};
 
 /// The number of bytes in one block. The manifest states it. Thus a program with a different
 /// block size cannot read an old manifest in a wrong way.
@@ -23,10 +24,37 @@ pub fn build(paths: &[String], must_exist: bool) -> Result<String, String> {
             .map_err(|e| format!("the policy names `{path}`: {e}"))?;
     }
     files.sort();
+    // This thread reads each byte one time. The other threads make the hashes, on all
+    // processors (SPEC.md, principle 7). A channel with a limit keeps the memory small.
+    let workers = std::thread::available_parallelism().map_or(1, |count| count.get());
+    let (blocks, work) = mpsc::sync_channel::<(usize, Vec<u8>)>(2 * workers);
+    let (work, (done, hashes)) = (Mutex::new(work), mpsc::channel());
+    let sizes = std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let (work, done) = (&work, done.clone());
+            scope.spawn(move || {
+                loop {
+                    // The lock is only for the time to take one block, not for the hash.
+                    let block = work.lock().ok().and_then(|work| work.recv().ok());
+                    let Some((number, block)) = block else { break };
+                    let _ = done.send((number, sha256(&block)));
+                }
+            });
+        }
+        drop(done);
+        // The workers stop when `blocks` goes away at the end of `read`.
+        read(&files, blocks)
+    })?;
+    // The hashes come in each order. The number of the block puts them in the order of the data.
+    let mut hashes: Vec<(usize, String)> = hashes.iter().collect();
+    hashes.sort_unstable();
+    let mut hashes = hashes.into_iter();
     let mut text = format!("zerotrust manifest 1\nblock {BLOCK}\n");
-    for path in files {
-        let (size, hashes) = hash(&path)?;
-        text.push_str(&format!("file {size} {path}\n{hashes}"));
+    for (path, (size, count)) in files.iter().zip(sizes) {
+        text.push_str(&format!("file {size} {path}\n"));
+        for (_, hash) in hashes.by_ref().take(count) {
+            text.push_str(&format!("{hash}\n"));
+        }
     }
     Ok(text)
 }
@@ -111,26 +139,35 @@ fn walk(folder: &str, files: &mut Vec<String>) -> Result<(), String> {
     Ok(())
 }
 
-/// Reads one file one time. Gives its size and one line of 64 hex characters for each block.
-fn hash(path: &str) -> Result<(u64, String), String> {
-    let fail = |e: std::io::Error| format!("cannot read `{path}`: {e}.");
-    let mut file = fs::File::open(path).map_err(fail)?;
-    let (mut size, mut hashes, mut block) = (0, String::new(), Vec::new());
-    loop {
-        block.clear();
-        let count = (&mut file)
-            .take(BLOCK)
-            .read_to_end(&mut block)
-            .map_err(fail)? as u64;
-        if count > 0 {
-            hashes.push_str(&sha256(&block));
-            hashes.push('\n');
-            size += count;
+/// Reads each file one time and gives each block to the workers, with a number in the order
+/// of the data. Gives the size and the number of blocks of each file.
+fn read(
+    files: &[String],
+    blocks: mpsc::SyncSender<(usize, Vec<u8>)>,
+) -> Result<Vec<(u64, usize)>, String> {
+    let (mut sizes, mut number) = (Vec::new(), 0);
+    for path in files {
+        let fail = |e: std::io::Error| format!("cannot read `{path}`: {e}.");
+        let mut file = fs::File::open(path).map_err(fail)?;
+        let (mut size, mut count) = (0, 0);
+        loop {
+            let mut block = Vec::with_capacity(BLOCK as usize);
+            let bytes = (&mut file)
+                .take(BLOCK)
+                .read_to_end(&mut block)
+                .map_err(fail)? as u64;
+            if bytes > 0 {
+                let stopped = |_| "a thread that makes hashes stopped. Run the command again.";
+                blocks.send((number, block)).map_err(stopped)?;
+                (number, count, size) = (number + 1, count + 1, size + bytes);
+            }
+            if bytes < BLOCK {
+                break;
+            }
         }
-        if count < BLOCK {
-            return Ok((size, hashes));
-        }
+        sizes.push((size, count));
     }
+    Ok(sizes)
 }
 
 /// Compares a sealed manifest with the manifest of the project now. Gives the path of each

@@ -1615,3 +1615,44 @@ fn seal_adds_nothing_when_the_newest_seal_is_not_good() {
     );
     assert!(!anchor.join("seals/3").exists() && !anchor.join("new").exists());
 }
+
+/// The hashes of a file with many blocks are in the order of the blocks, and each file has its
+/// own hashes, also when many threads make them. Each hash is from `shasum`.
+#[test]
+fn seal_gives_the_hashes_of_many_blocks_in_the_order_of_the_blocks() {
+    let (project, anchor) = iris_project("seal_many_blocks");
+    fs::remove_file(project.join("data/iris.data")).unwrap();
+    let blocks = anchor.with_file_name("blocks");
+    fs::create_dir(&blocks).unwrap();
+    // Each block has different bytes, from a fixed rule: the number of the block is in it.
+    let block = |file: usize, number: usize, size: usize| {
+        let mut bytes = vec![(7 * file + number) as u8; size];
+        bytes[..8].copy_from_slice(&((1000 * file + number) as u64).to_be_bytes());
+        bytes
+    };
+    // The sizes in blocks: 40 and a part, 3 with no part, one part only, and 17.
+    let sizes: [(usize, usize); 4] = [(40, 16), (3, 0), (0, 9), (17, 1 << 19)];
+    let mut expected = String::from("zerotrust manifest 1\nblock 1048576\n");
+    for (file, (full, part)) in sizes.into_iter().enumerate() {
+        let name = format!("data/file_{file}.bin");
+        let mut content = Vec::new();
+        let mut hashes = String::new();
+        let parts = (0..full)
+            .map(|number| (number, 1 << 20))
+            .chain((part > 0).then_some((full, part)));
+        for (number, size) in parts {
+            let bytes = block(file, number, size);
+            let one = blocks.join(format!("{file}_{number}"));
+            fs::write(&one, &bytes).unwrap();
+            hashes.push_str(&format!("{}\n", sha256_of(&one)));
+            content.extend(bytes);
+        }
+        expected.push_str(&format!("file {} {name}\n{hashes}", content.len()));
+        fs::write(project.join(&name), content).unwrap();
+    }
+    assert_eq!(seal(&project, &anchor).0, 0);
+    let manifest = fs::read_to_string(anchor.join("seals/1/manifest")).unwrap();
+    assert_eq!(manifest.lines().count(), 2 + 4 + 40 + 1 + 3 + 1 + 17 + 1);
+    assert_eq!(manifest, expected);
+    assert_eq!(verify(&project, &anchor).0, 0);
+}

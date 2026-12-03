@@ -129,18 +129,18 @@ fn walk(folder: &str, sealing: bool, files: &mut Vec<String>) -> Result<(), Stri
             ));
         };
         let path = format!("{folder}/{name}");
-        // A file that the system makes is not data: the owner must not sign it by accident.
-        // zerotrust does not ignore such a name, because an agent can hide a file under it.
-        // Thus `seal` stops, and for `verify` it is a file as each other file.
+        // A system uses these names for its own files, and it changes such a file with no
+        // change of the data: the owner must not sign one by accident. zerotrust does not
+        // ignore such a name, because an agent can hide a file under it. Thus `seal` stops,
+        // and for `verify` it is a file as each other file.
         let system =
             ["thumbs.db", "desktop.ini", ".ds_store"].contains(&name.to_lowercase().as_str());
         match is_folder(Path::new(&path))? {
             Some(true) => walk(&path, sealing, files)?,
             Some(false) if sealing && (system || name.starts_with("._")) => {
-                let fix = "zerotrust does not seal it. Delete it and run `seal` again.";
-                return Err(format!(
-                    "`{path}` is a file that the system makes, not data. {fix}"
-                ));
+                let why = "has a name that the system uses for its own files";
+                let fix = "Delete it or give it a different name, and run `seal` again.";
+                return Err(format!("`{path}` {why}. zerotrust does not seal it. {fix}"));
             }
             Some(false) => files.push(path),
             // It was there when zerotrust read the folder. A file that zerotrust did not read

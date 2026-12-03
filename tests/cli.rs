@@ -1657,9 +1657,10 @@ fn seal_gives_the_hashes_of_many_blocks_in_the_order_of_the_blocks() {
     assert_eq!(verify(&project, &anchor).0, 0);
 }
 
-/// A file that the system makes is not data. `seal` does not sign it by accident: it gives
-/// ERROR and names the file. zerotrust has no list of names that it ignores, because such a
-/// name is a place where an agent can hide a file: after the seal, the file gives FAIL.
+/// Some names are the names that a system uses for its own files, and such a file changes
+/// with no change of the data. `seal` does not sign a file with such a name by accident: it
+/// gives ERROR and names the file. zerotrust has no list of names that it ignores, because
+/// such a name is a place where an agent can hide a file: after the seal, the file gives FAIL.
 #[test]
 fn seal_gives_error_for_a_file_that_the_system_makes() {
     let names = [
@@ -1677,7 +1678,10 @@ fn seal_gives_error_for_a_file_that_the_system_makes() {
         fs::write(&file, "x").unwrap();
         let (status, output) = seal(&project, &anchor);
         assert_eq!(status, 2, "{name}: {output}");
-        let cause = format!("`data/{name}` is a file that the system makes, not data");
+        // The line says what zerotrust knows: the name. It does not say who made the file.
+        let cause = format!(
+            "`data/{name}` has a name that the system uses for its own files. zerotrust does not seal it. Delete it or give it a different name, and run `seal` again."
+        );
         assert!(
             output.starts_with("ERROR ") && output.contains(&cause),
             "{name}: {output}"

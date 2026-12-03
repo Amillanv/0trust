@@ -148,10 +148,14 @@ pub fn sign(text: &str, key_file: &str) -> Result<Vec<u8>, String> {
     let cannot = |e: std::io::Error| format!("cannot run `ssh-keygen`: {e}. Install OpenSSH.");
     let mut child = command.spawn().map_err(cannot)?;
     // The input closes after the text. Thus `ssh-keygen` knows that the text is complete.
-    let input = child.stdin.take();
-    let given = input.map(|mut input| input.write_all(text.as_bytes()));
+    // A program that ends before it reads the text gives a write error here. That error is
+    // not the result: the output of such a program is not a signature of the text, and the
+    // check of `seal` finds that. Thus the result does not depend on which program is faster.
+    if let Some(mut input) = child.stdin.take() {
+        let _ = input.write_all(text.as_bytes());
+    }
     let output = child.wait_with_output().map_err(cannot)?;
-    if !output.status.success() || !matches!(given, Some(Ok(()))) {
+    if !output.status.success() {
         let fix = "Read its message, and give the key of the owner with `--key`.";
         return Err(format!("`ssh-keygen` did not sign. {fix}"));
     }
@@ -170,9 +174,10 @@ pub fn public_key(key_file: &str) -> Result<Vec<u8>, String> {
     command.env_remove("SSH_AUTH_SOCK");
     let output = command.output();
     let output = output.map_err(|e| format!("cannot run `ssh-keygen`: {e}. Install OpenSSH."))?;
-    let text = String::from_utf8(output.stdout).ok();
-    let blob = text.filter(|_| output.status.success());
-    blob.as_deref().and_then(key).ok_or_else(|| {
+    // Only the type and the key are read. The comment after them can have each byte.
+    let text = String::from_utf8_lossy(&output.stdout);
+    let blob = key(&text).filter(|_| output.status.success());
+    blob.ok_or_else(|| {
         format!("`ssh-keygen` did not give the public key of `{key_file}`. Read its message, and give your private Ed25519 key file with `--key`.")
     })
 }

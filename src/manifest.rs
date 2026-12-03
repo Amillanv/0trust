@@ -184,9 +184,10 @@ fn read(
 
 /// Compares a sealed manifest with the manifest of the project now. Gives the path of each
 /// file that differs, and how it differs, in byte order of the path.
-pub fn differences<'a>(sealed: &'a str, now: &'a str) -> Result<Vec<(&'a str, &'a str)>, String> {
+pub fn differences<'a>(sealed: &'a str, now: &'a str) -> Result<Vec<(&'a str, String)>, String> {
     // This program wrote `now`. Thus only the same bytes mean no difference, and a sealed
-    // manifest in a different form can never be equal to the data.
+    // manifest in a different form can never be equal to the data. The data with no change
+    // stops here: the work below is only for a difference.
     if sealed == now {
         return Ok(Vec::new());
     }
@@ -195,18 +196,72 @@ pub fn differences<'a>(sealed: &'a str, now: &'a str) -> Result<Vec<(&'a str, &'
     for (path, record) in &sealed {
         match now.get(path) {
             Some(other) if other == record => {}
-            Some(_) => lines.push((*path, "changed")),
-            None => lines.push((*path, "absent")),
+            Some(other) => lines.push((*path, changed(*record, *other))),
+            None => lines.push((*path, "absent".to_string())),
         }
     }
     for path in now.keys().filter(|path| !sealed.contains_key(*path)) {
-        lines.push((*path, "new file"));
+        lines.push((*path, "new file".to_string()));
     }
     lines.sort_unstable();
     if lines.is_empty() {
         return Err(bad());
     }
     Ok(lines)
+}
+
+/// The maximum number of ranges in one line. Thus the text after the path has a limit.
+const RANGES: usize = 8;
+
+/// Says how a file changed: the two sizes and their difference if they differ, and the blocks
+/// that differ, as ranges. Each record is the size and the hashes of the file. One hash line is one block, and
+/// the first block is block 1. A block differs if its hash differs, or if only one of the two
+/// files has it. This function does not find a byte that moved the blocks after it.
+fn changed(sealed: (&str, &str), now: (&str, &str)) -> String {
+    let mut text = String::from("changed");
+    if sealed.0 != now.0 {
+        text.push_str(&format!(", size {} to {}", sealed.0, now.0));
+        // The difference is only for two numbers. This program writes a number, but the owner
+        // can sign a manifest that this program did not write.
+        if let (Ok(old), Ok(new)) = (sealed.0.parse::<u64>(), now.0.parse::<u64>()) {
+            let (sign, difference) = match new >= old {
+                true => ('+', new - old),
+                false => ('-', old - new),
+            };
+            text.push_str(&format!(" ({sign}{difference})"));
+        }
+    }
+    // `split` and not `lines`: two lists of hashes that differ always give a range.
+    let (mut sealed, mut now) = (sealed.1.split('\n'), now.1.split('\n'));
+    let mut ranges: Vec<(u64, u64)> = Vec::new();
+    for number in 1.. {
+        match (sealed.next(), now.next()) {
+            (None, None) => break,
+            (old, new) if old == new => {}
+            _ => match ranges.last_mut() {
+                Some((_, last)) if *last + 1 == number => *last = number,
+                _ => ranges.push((number, number)),
+            },
+        }
+    }
+    let word = match ranges[..] {
+        [(first, last)] if first == last => "block",
+        _ => "blocks",
+    };
+    let show = |(first, last): &(u64, u64)| match first == last {
+        true => first.to_string(),
+        false => format!("{first}-{last}"),
+    };
+    let mut shown: Vec<String> = ranges.iter().take(RANGES).map(show).collect();
+    if ranges.len() > RANGES {
+        let more = ranges.len() - RANGES;
+        let word = if more == 1 { "range" } else { "ranges" };
+        shown.push(format!("and {more} more {word}"));
+    }
+    if !shown.is_empty() {
+        text.push_str(&format!(", {word} {}", shown.join(", ")));
+    }
+    text
 }
 
 /// The error for a manifest that this program did not write.

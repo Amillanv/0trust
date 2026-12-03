@@ -222,8 +222,7 @@ fn verify_gives_each_difference_in_byte_order_of_the_path() {
     fs::write(project.join("data/b.csv"), "new").unwrap();
     let (status, output) = verify(&project, &anchor);
     assert_eq!(status, 1);
-    let expected =
-        "FAIL data/a.csv: absent\nFAIL data/b.csv: new file\nFAIL data/z.csv: changed, block 1\n";
+    let expected = "FAIL data/a.csv: absent\nFAIL data/b.csv: new file\nFAIL data/z.csv: changed, size 1 to 7, block 1\n";
     assert_eq!(output, expected);
 }
 
@@ -1773,4 +1772,56 @@ fn changed_blocks_2_3_and_5_give_two_ranges() {
     }
     let fail = (1, "FAIL data/big.bin: changed, blocks 2-3, 5\n".to_string());
     assert_eq!(verify_big(&project, &anchor, &bytes), fail);
+}
+
+/// If the size changed, the line gives the old size and the new size, in bytes.
+#[test]
+fn a_file_that_is_one_block_longer_gives_the_two_sizes_and_the_new_block() {
+    let (project, anchor, mut bytes) = sealed_blocks_project("blocks_longer", 5);
+    bytes.extend(vec![6; BLOCK]);
+    let line = "FAIL data/big.bin: changed, size 5242880 to 6291456, block 6\n";
+    assert_eq!(verify_big(&project, &anchor, &bytes), (1, line.to_string()));
+}
+
+/// A block that only the sealed file has is a block that differs. Thus the line of a shorter
+/// file names blocks after the end of the file, and the two sizes show the cause.
+#[test]
+fn a_shorter_file_gives_the_two_sizes_and_the_blocks_that_differ() {
+    let (project, anchor, bytes) = sealed_blocks_project("blocks_shorter", 5);
+    let cases = [
+        // Block 5 is absent.
+        (4 * BLOCK, "size 5242880 to 4194304, block 5"),
+        // One half of block 4 is absent also.
+        (7 * BLOCK / 2, "size 5242880 to 3670016, blocks 4-5"),
+        // One byte of block 5 is absent.
+        (5 * BLOCK - 1, "size 5242880 to 5242879, block 5"),
+        (0, "size 5242880 to 0, blocks 1-5"),
+    ];
+    for (size, what) in cases {
+        let fail = (1, format!("FAIL data/big.bin: changed, {what}\n"));
+        assert_eq!(verify_big(&project, &anchor, &bytes[..size]), fail);
+    }
+}
+
+/// One new byte at the start moves each byte into the next place. Thus each block differs, and
+/// one more block has the last byte. The line does not find the new byte.
+#[test]
+fn one_new_byte_at_the_start_names_each_block() {
+    let (project, anchor, bytes) = sealed_blocks_project("blocks_new_byte", 5);
+    let moved = [&[255u8][..], &bytes[..]].concat();
+    let line = "FAIL data/big.bin: changed, size 5242880 to 5242881, blocks 1-6\n";
+    assert_eq!(verify_big(&project, &anchor, &moved), (1, line.to_string()));
+}
+
+/// The owner signed a manifest that this program did not write: the size is different, and the
+/// hash is the hash of the data. The line gives the two sizes, and it names no block.
+#[test]
+fn a_sealed_size_that_differs_with_the_same_hash_gives_the_two_sizes_and_no_block() {
+    let (project, anchor) = sealed_iris_project("blocks_size_only");
+    let manifest =
+        format!("zerotrust manifest 1\nblock 1048576\nfile 4552 data/iris.data\n{IRIS_HASH}\n");
+    fs::write(anchor.join("seals/1/manifest"), manifest).unwrap();
+    sign_by_hand(&anchor, 1, &owner_key(&anchor), NAMESPACE);
+    let line = "FAIL data/iris.data: changed, size 4552 to 4551\n";
+    assert_eq!(verify(&project, &anchor), (1, line.to_string()));
 }

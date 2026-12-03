@@ -196,7 +196,7 @@ pub fn differences<'a>(sealed: &'a str, now: &'a str) -> Result<Vec<(&'a str, St
     for (path, record) in &sealed {
         match now.get(path) {
             Some(other) if other == record => {}
-            Some(other) => lines.push((*path, changed(record.1, other.1))),
+            Some(other) => lines.push((*path, changed(*record, *other))),
             None => lines.push((*path, "absent".to_string())),
         }
     }
@@ -210,12 +210,17 @@ pub fn differences<'a>(sealed: &'a str, now: &'a str) -> Result<Vec<(&'a str, St
     Ok(lines)
 }
 
-/// Says how a file changed: the blocks that differ, as ranges. One hash line is one block, and
+/// Says how a file changed: the two sizes if they differ, and the blocks that differ, as
+/// ranges. Each record is the size and the hashes of the file. One hash line is one block, and
 /// the first block is block 1. A block differs if its hash differs, or if only one of the two
 /// files has it. This function does not find a byte that moved the blocks after it.
-fn changed(sealed: &str, now: &str) -> String {
+fn changed(sealed: (&str, &str), now: (&str, &str)) -> String {
+    let mut text = String::from("changed");
+    if sealed.0 != now.0 {
+        text.push_str(&format!(", size {} to {}", sealed.0, now.0));
+    }
     // `split` and not `lines`: two lists of hashes that differ always give a range.
-    let (mut sealed, mut now) = (sealed.split('\n'), now.split('\n'));
+    let (mut sealed, mut now) = (sealed.1.split('\n'), now.1.split('\n'));
     let mut ranges: Vec<(u64, u64)> = Vec::new();
     for number in 1.. {
         match (sealed.next(), now.next()) {
@@ -236,7 +241,6 @@ fn changed(sealed: &str, now: &str) -> String {
         false => format!("{first}-{last}"),
     };
     let shown: Vec<String> = ranges.iter().map(show).collect();
-    let mut text = String::from("changed");
     if !shown.is_empty() {
         text.push_str(&format!(", {word} {}", shown.join(", ")));
     }

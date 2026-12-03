@@ -32,11 +32,10 @@ pub fn build(paths: &[String], must_exist: bool) -> Result<String, String> {
     let sizes = std::thread::scope(|scope| {
         for _ in 0..workers {
             let (work, done) = (&work, done.clone());
+            // The lock is only for the time to take one block, not for the hash: it ends in `next`.
+            let next = move || work.lock().ok().and_then(|work| work.recv().ok());
             scope.spawn(move || {
-                loop {
-                    // The lock is only for the time to take one block, not for the hash.
-                    let block = work.lock().ok().and_then(|work| work.recv().ok());
-                    let Some((number, block)) = block else { break };
+                while let Some((number, block)) = next() {
                     let _ = done.send((number, sha256(&block)));
                 }
             });

@@ -90,12 +90,8 @@ fn path_problem(path: &str, paths: &[String]) -> Option<String> {
     if path.starts_with('/') {
         return Some("use a path that is relative to the project.".into());
     }
-    if path
-        .trim_end_matches('/')
-        .split('/')
-        .any(|name| matches!(name, "" | "." | ".."))
-        || path.ends_with("//")
-    {
+    let mut names = path.trim_end_matches('/').split('/');
+    if names.any(|name| matches!(name, "" | "." | "..")) || path.ends_with("//") {
         return Some("a path must stay in the project. Do not use `..`, `.`, or `//`.".into());
     }
     for other in paths {

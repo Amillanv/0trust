@@ -177,12 +177,9 @@ fn bytes_of(seal: &[u8]) -> Option<Vec<u8>> {
     let bytes = decode(&body.replace('\n', ""))?;
     let mut base64 = encode(&bytes);
     base64.push_str(&"=".repeat((4 - base64.len() % 4) % 4));
-    let mut lines = String::new();
-    for (index, sign) in base64.chars().enumerate() {
-        lines.push(sign);
-        if index % 70 == 69 || index + 1 == base64.len() {
-            lines.push('\n');
-        }
-    }
-    (lines == body).then_some(bytes)
+    let lines = base64
+        .as_bytes()
+        .chunks(70)
+        .flat_map(|line| [line, b"\n"].concat());
+    (lines.map(char::from).collect::<String>() == body).then_some(bytes)
 }

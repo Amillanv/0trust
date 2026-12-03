@@ -26,12 +26,10 @@ pub fn find(flag: Option<&str>) -> Result<PathBuf, String> {
     // of the path is a link. With no link, `..` is the folder above.
     let mut anchor = project.clone();
     for part in Path::new(&given).components() {
-        match part {
-            Component::ParentDir => {
-                anchor.pop();
-            }
-            Component::CurDir => {}
-            _ => anchor.push(part),
+        if part == Component::ParentDir {
+            anchor.pop();
+        } else if part != Component::CurDir {
+            anchor.push(part);
         }
         if anchor.is_symlink() {
             return Err(format!(

@@ -32,11 +32,10 @@ pub fn build(paths: &[String], must_exist: bool) -> Result<String, String> {
     let sizes = std::thread::scope(|scope| {
         for _ in 0..workers {
             let (work, done) = (&work, done.clone());
+            // The lock is only for the time to take one block, not for the hash: it ends in `next`.
+            let next = move || work.lock().ok().and_then(|work| work.recv().ok());
             scope.spawn(move || {
-                loop {
-                    // The lock is only for the time to take one block, not for the hash.
-                    let block = work.lock().ok().and_then(|work| work.recv().ok());
-                    let Some((number, block)) = block else { break };
+                while let Some((number, block)) = next() {
                     let _ = done.send((number, sha256(&block)));
                 }
             });
@@ -80,7 +79,7 @@ fn list(path: &str, must_exist: bool, files: &mut Vec<String>) -> Result<(), Str
             return Err("it is not on the disk. A path starts at the project folder.".into());
         }
         (None, _) => {}
-        (Some(true), true) => walk(name, files)?,
+        (Some(true), true) => walk(name, must_exist, files)?,
         (Some(false), false) => files.push(name.to_string()),
         (Some(true), false) => return wrong("a folder", "a file"),
         (Some(false), true) => return wrong("not a folder", "a folder"),
@@ -111,7 +110,7 @@ pub fn is_folder(path: &Path) -> Result<Option<bool>, String> {
 
 /// Adds each file below a folder. It examines the names in byte order. Thus two runs find the
 /// same first error.
-fn walk(folder: &str, files: &mut Vec<String>) -> Result<(), String> {
+fn walk(folder: &str, sealing: bool, files: &mut Vec<String>) -> Result<(), String> {
     let read = |e: std::io::Error| format!("cannot read the folder `{folder}`: {e}.");
     let again = "Run the command again.";
     let gone = |path: &str| format!("`{path}` went away while zerotrust read `{folder}`. {again}");
@@ -130,8 +129,19 @@ fn walk(folder: &str, files: &mut Vec<String>) -> Result<(), String> {
             ));
         };
         let path = format!("{folder}/{name}");
+        // A system uses these names for its own files, and it changes such a file with no
+        // change of the data: the owner must not sign one by accident. zerotrust does not
+        // ignore such a name, because an agent can hide a file under it. Thus `seal` stops,
+        // and for `verify` it is a file as each other file.
+        let system =
+            ["thumbs.db", "desktop.ini", ".ds_store"].contains(&name.to_lowercase().as_str());
         match is_folder(Path::new(&path))? {
-            Some(true) => walk(&path, files)?,
+            Some(true) => walk(&path, sealing, files)?,
+            Some(false) if sealing && (system || name.starts_with("._")) => {
+                let why = "has a name that the system uses for its own files";
+                let fix = "Delete it or give it a different name, and run `seal` again.";
+                return Err(format!("`{path}` {why}. zerotrust does not seal it. {fix}"));
+            }
             Some(false) => files.push(path),
             // It was there when zerotrust read the folder. A file that zerotrust did not read
             // is not a pass (SPEC.md, principle 2).

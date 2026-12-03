@@ -80,6 +80,7 @@ zerotrust obeys its own idea: the guard that examines a change comes from `main`
 | Workflow `test` | Format, lints, and tests of the pull request. The workflow gives this job no secret and a token that can only read. |
 | Workflow `ai-review` | A model reads all of the diff as a second reader. It runs from `main` and does not run code of the pull request. |
 | [ci/ruleset.json](ci/ruleset.json) | The branch rules for `main`: pull requests only, `guard` and `test` must pass. |
+| Actions policy `pull_request_target` | GitHub stops the event `pull_request_target` on a public repository by default. This policy of the repository permits it, because `guard` and `ai-review` must run from `main`. The owner set it in the settings. |
 
 The AI review is advice. The deterministic checks and the owner decide.
 

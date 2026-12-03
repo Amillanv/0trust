@@ -1656,3 +1656,71 @@ fn seal_gives_the_hashes_of_many_blocks_in_the_order_of_the_blocks() {
     assert_eq!(manifest, expected);
     assert_eq!(verify(&project, &anchor).0, 0);
 }
+
+/// Some names are the names that a system uses for its own files, and such a file changes
+/// with no change of the data. `seal` does not sign a file with such a name by accident: it
+/// gives ERROR and names the file. zerotrust has no list of names that it ignores, because
+/// such a name is a place where an agent can hide a file: after the seal, the file gives FAIL.
+#[test]
+fn seal_gives_error_for_a_file_that_the_system_makes() {
+    let names = [
+        ".DS_Store",
+        "Thumbs.db",
+        "thumbs.db",
+        "desktop.ini",
+        "._iris.data",
+        "sub/.DS_Store",
+    ];
+    for (number, name) in names.into_iter().enumerate() {
+        let (project, anchor) = iris_project(&format!("seal_system_file_{number}"));
+        fs::create_dir(project.join("data/sub")).unwrap();
+        let file = project.join("data").join(name);
+        fs::write(&file, "x").unwrap();
+        let (status, output) = seal(&project, &anchor);
+        assert_eq!(status, 2, "{name}: {output}");
+        // The line says what zerotrust knows: the name. It does not say who made the file.
+        let cause = format!(
+            "`data/{name}` has a name that the system uses for its own files. zerotrust does not seal it. Delete it or give it a different name, and run `seal` again."
+        );
+        assert!(
+            output.starts_with("ERROR ") && output.contains(&cause),
+            "{name}: {output}"
+        );
+        assert!(
+            !anchor.join("seals").exists() && !anchor.join("new").exists(),
+            "{name}"
+        );
+        // The owner deletes the file. Then `seal` adds the seal.
+        fs::remove_file(&file).unwrap();
+        assert_eq!(seal(&project, &anchor).0, 0, "{name}");
+        // After the seal, the file is a new file in a protected folder, as each other file.
+        fs::write(&file, "bytes that an agent wants to hide").unwrap();
+        let fail = (1, format!("FAIL data/{name}: new file\n"));
+        assert_eq!(verify(&project, &anchor), fail, "{name}");
+    }
+    // Names that only look like those names are data. A folder with such a name is a folder.
+    let (project, anchor) = iris_project("seal_system_file_other_names");
+    for name in ["DS_Store", "my.DS_Store", "Thumbs.db.csv", "x._y"] {
+        fs::write(project.join("data").join(name), "data").unwrap();
+    }
+    fs::create_dir(project.join("data/.DS_Store")).unwrap();
+    fs::write(project.join("data/.DS_Store/file"), "data").unwrap();
+    let (status, output) = seal(&project, &anchor);
+    assert_eq!(status, 0, "{output}");
+    assert!(output.contains("Protected files: 6."), "{output}");
+    // Each of them is in the seal: a change of one byte gives FAIL and names the file.
+    for name in [
+        "DS_Store",
+        "my.DS_Store",
+        "Thumbs.db.csv",
+        "x._y",
+        ".DS_Store/file",
+    ] {
+        let file = project.join("data").join(name);
+        fs::write(&file, "Data").unwrap();
+        let fail = (1, format!("FAIL data/{name}: changed\n"));
+        assert_eq!(verify(&project, &anchor), fail, "{name}");
+        fs::write(&file, "data").unwrap();
+    }
+    assert_eq!(verify(&project, &anchor).0, 0);
+}

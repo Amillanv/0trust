@@ -4,7 +4,8 @@
 
 use ed25519_compact::{PublicKey, Signature};
 use sha2::{Digest, Sha256, Sha512};
-use std::path::{Path, PathBuf};
+use std::io::Write;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 /// The namespace of the signature. A signature that the owner made for a different purpose
@@ -117,24 +118,31 @@ fn program() -> Result<PathBuf, String> {
     ))
 }
 
-/// Makes the signature of a text file with `ssh-keygen`, and gives the bytes of the signature.
+/// Makes the signature of a text with `ssh-keygen`, and gives the bytes of the signature.
 /// `ssh-keygen` reads the key file and asks for the passphrase. zerotrust does not read it.
-pub fn sign(file: &Path, key_file: &str) -> Result<Vec<u8>, String> {
+/// The text goes to the standard input of `ssh-keygen`, and the signature comes from its
+/// standard output. Thus no file has the text, and the owner signs the bytes that zerotrust
+/// made: a program that can write the anchor has no file to change before the signature.
+pub fn sign(text: &str, key_file: &str) -> Result<Vec<u8>, String> {
     // No option for the hash: `sha512` is the default of each `ssh-keygen` that can sign, and
     // an old one does not know the option. The check of `seal` finds a different hash.
     let options = ["-q", "-Y", "sign", "-n", NAMESPACE];
-    // The output of `ssh-keygen` is not the output of zerotrust. Its messages go to the
-    // standard error.
+    // The messages of `ssh-keygen` go to the standard error. Its standard output is the
+    // signature: zerotrust reads it and does not show it.
     let mut command = Command::new(program()?);
-    command.args(options).args(["-f", key_file]).arg(file);
-    let status = command.stdout(Stdio::null()).status();
-    let status = status.map_err(|e| format!("cannot run `ssh-keygen`: {e}. Install OpenSSH."))?;
-    if !status.success() {
+    command.args(options).args(["-f", key_file]);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let cannot = |e: std::io::Error| format!("cannot run `ssh-keygen`: {e}. Install OpenSSH.");
+    let mut child = command.spawn().map_err(cannot)?;
+    // The input closes after the text. Thus `ssh-keygen` knows that the text is complete.
+    let input = child.stdin.take();
+    let given = input.map(|mut input| input.write_all(text.as_bytes()));
+    let output = child.wait_with_output().map_err(cannot)?;
+    if !output.status.success() || !matches!(given, Some(Ok(()))) {
         let fix = "Read its message, and give the key of the owner with `--key`.";
         return Err(format!("`ssh-keygen` did not sign. {fix}"));
     }
-    let signature = file.with_extension("sig");
-    std::fs::read(&signature).map_err(|e| format!("cannot read the new signature: {e}."))
+    Ok(output.stdout)
 }
 
 /// Adds bytes as one string of SSH: the length in 4 bytes, and then the bytes.

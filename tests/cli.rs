@@ -2077,3 +2077,51 @@ fn seal_signs_the_manifest_that_it_compared_and_not_a_later_change() {
         FAIL data/late.csv: new file\n";
     assert_eq!(verify(&project, &anchor), (1, lines.to_string()));
 }
+
+/// The text that the owner signs goes to the standard input of `ssh-keygen`, and the signature
+/// comes from its standard output. While `ssh-keygen` runs, no file in the anchor has the text
+/// or the signature. Thus the owner signs the bytes that zerotrust made, and not a file that
+/// a different program can write.
+#[cfg(unix)]
+#[test]
+fn seal_gives_the_text_to_ssh_keygen_on_its_input_and_not_in_a_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let (project, anchor) = iris_project("seal_text_on_input");
+    let (tools, record) = (
+        anchor.with_file_name("tools"),
+        anchor.with_file_name("record"),
+    );
+    fs::create_dir(&tools).unwrap();
+    fs::create_dir(&record).unwrap();
+    // This program writes down its arguments, the files of the work folder, and its input.
+    // Then it runs the real `ssh-keygen` with the same arguments and the same input.
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{record}/arguments'\nls '{new}' > '{record}/files'\n\
+        cat > '{record}/input'\nPATH=/usr/bin:/bin exec ssh-keygen \"$@\" < '{record}/input'\n",
+        record = record.display(),
+        new = anchor.join("new").display()
+    );
+    fs::write(tools.join("ssh-keygen"), script).unwrap();
+    fs::set_permissions(tools.join("ssh-keygen"), fs::Permissions::from_mode(0o755)).unwrap();
+    let key = owner_key(&anchor);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
+    command.args(["seal", "--anchor", anchor.to_str().unwrap(), "--key"]);
+    command.arg(&key).current_dir(&project);
+    command.env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
+    let fingerprint = real_fingerprint(&key.with_extension("pub"));
+    let line = format!("seal 1 is in the anchor. Protected files: 1. Key: {fingerprint}\n");
+    assert_eq!(finish(command), (0, line));
+    let read = |name: &str| fs::read_to_string(record.join(name)).unwrap();
+    // No argument is a file to sign: the key file is the last argument.
+    let arguments = format!("-q\n-Y\nsign\n-n\n{NAMESPACE}\n-f\n{}\n", key.display());
+    assert_eq!(read("arguments"), arguments);
+    // The work folder has no file with the text and no file with a signature.
+    assert_eq!(read("files"), "manifest\npolicy\n");
+    // The input is the text of the seal. The test makes that text again by hand.
+    let text = fs::read_to_string(text_by_hand(&anchor, 1)).unwrap();
+    assert_eq!(read("input"), text);
+    assert_eq!(
+        verify(&project, &anchor),
+        (0, format!("PASS seal 1 {fingerprint}\n"))
+    );
+}

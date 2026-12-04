@@ -179,7 +179,7 @@ fn seal(flag: Option<&str>, key_file: &str) -> Result<ExitCode, String> {
     let anchor = anchor::find(flag)?;
     let key = anchor_key(&anchor)?;
     // The passphrase is the approval of the owner (SPEC.md, decision 9).
-    if seal::has_no_passphrase(key_file) {
+    if seal::has_no_passphrase(key_file)? {
         return Err(format!(
             "zerotrust added no seal: the key `{key_file}` has no passphrase. Your passphrase is your approval of a seal. Give the key a passphrase with `ssh-keygen -p -f {key_file}`, and then run `zerotrust seal` again."
         ));

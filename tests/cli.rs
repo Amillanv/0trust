@@ -3015,8 +3015,9 @@ fn terminal(
     static RUNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let files = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    let out = files.join(format!("terminal-{run}-out"));
-    let status = files.join(format!("terminal-{run}-status"));
+    let name = format!("terminal-{}-{run}", std::process::id());
+    let out = files.join(format!("{name}-out"));
+    let status = files.join(format!("{name}-status"));
     let _ = (fs::remove_file(&out), fs::remove_file(&status));
     // One line for the shell. zerotrust writes its standard output into a file, and the shell
     // writes the status into a file. Thus the two have no text of the terminal in them.

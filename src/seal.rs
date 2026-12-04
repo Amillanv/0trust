@@ -123,21 +123,27 @@ fn program(file: &str) -> Command {
     command
 }
 
-/// The error for an `ssh-keygen` that did not start. The error of the system gives the cause.
+/// The error for an `ssh-keygen` that did not start or did not end. The error of the system
+/// gives the cause.
 fn cannot_run(e: std::io::Error) -> String {
-    format!(
-        "cannot run `{SSH_KEYGEN}`: {e}. Install OpenSSH: zerotrust runs no other `ssh-keygen`."
-    )
+    format!("cannot run `{SSH_KEYGEN}` to its end: {e}. If it is absent, install OpenSSH.")
 }
 
 /// Says if a key file opens with no passphrase: `ssh-keygen` gets the empty passphrase and
 /// asks nothing. With such a key, `ssh-keygen` signs with no question, and the owner has no
 /// moment to approve the block (SPEC.md, decision 9).
-pub fn has_no_passphrase(key_file: &str) -> bool {
+pub fn has_no_passphrase(key_file: &str) -> Result<bool, String> {
     let mut command = program(SSH_KEYGEN);
     command.args(["-y", "-P", "", "-f", key_file]);
     // `output` gives `ssh-keygen` no input, and zerotrust shows none of its messages.
-    command.output().is_ok_and(|output| output.status.success())
+    answer(command.output().map_err(cannot_run)?.status.code())
+}
+
+/// Reads the status of that run. A run that a signal stopped has no status and gave no
+/// answer. That is an error: it does not show a passphrase (SPEC.md, principle 2).
+fn answer(code: Option<i32>) -> Result<bool, String> {
+    let stopped = "zerotrust added no seal: `ssh-keygen` did not end its check of the key. Run `zerotrust seal` again.";
+    Ok(code.ok_or(stopped)? == 0)
 }
 
 /// Makes the signature of a text with `ssh-keygen`, and gives the bytes of the signature.
@@ -257,13 +263,21 @@ fn bytes_of(seal: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{KEY_START, Output, SSH_KEYGEN, cannot_run, key_line, program, public, signature};
+    use super::*;
     use std::io::{Error, ErrorKind};
 
-    /// `verify --key` needs a good status of `ssh-keygen`: a key in the output of a run that
-    /// failed is not the key of the owner. This test is here and not in `tests/`: zerotrust
-    /// runs only the `ssh-keygen` of the system, and that program does not fail with a key in
-    /// its output. The function gets the complete result of a run, as from the real program.
+    /// A check of the passphrase that did not start or did not end is an error. It does not
+    /// show that the key has a passphrase. A key file name with a zero byte cannot start.
+    #[test]
+    fn a_check_of_the_passphrase_that_did_not_end_is_an_error() {
+        assert_eq!((answer(Some(0)), answer(Some(255))), (Ok(true), Ok(false)));
+        assert!(answer(None).is_err_and(|e| e.starts_with("zerotrust added no seal: ")));
+        assert!(has_no_passphrase("\0").is_err_and(|e| e.starts_with("cannot run ")));
+    }
+
+    /// `verify --key` needs a good status of `ssh-keygen`: a key from a run that failed is
+    /// not the key of the owner. The `ssh-keygen` of the system does not fail with a key in
+    /// its output. Thus this test is here, and it gives the complete result of a run.
     #[cfg(unix)]
     #[test]
     fn a_public_key_from_a_run_with_a_bad_status_is_not_a_key() {
@@ -289,18 +303,12 @@ mod tests {
     fn the_command_is_only_the_named_file_with_an_empty_environment() {
         // An absent program gives the error of the system, with the cause.
         let error = program("/absent/ssh-keygen").output().map_err(cannot_run);
-        let start = "cannot run `/usr/bin/ssh-keygen`: No such file";
-        assert!(
-            error.as_ref().is_err_and(|e| e.starts_with(start)),
-            "{error:?}"
-        );
+        let start = "cannot run `/usr/bin/ssh-keygen` to its end: No such file";
+        assert!(error.unwrap_err().starts_with(start));
         assert_eq!(SSH_KEYGEN, "/usr/bin/ssh-keygen");
         // This test has variables, for example the PATH. The program gets none of them.
         let shown = program("/usr/bin/env").output().unwrap();
-        assert!(
-            shown.status.success() && shown.stdout.is_empty(),
-            "{shown:?}"
-        );
+        assert_eq!((shown.status.code(), shown.stdout), (Some(0), Vec::new()));
     }
 
     /// A failed write is never a signature, also when `ssh-keygen` ends with a good status.
@@ -309,10 +317,8 @@ mod tests {
     #[test]
     fn a_failed_write_with_a_good_status_is_not_a_signature() {
         let failed = || Some(Err(Error::from(ErrorKind::BrokenPipe)));
-        let (bytes, none) = (
-            b"bytes".to_vec(),
-            "zerotrust added no seal: `ssh-keygen` ended",
-        );
+        let bytes = b"bytes".to_vec();
+        let none = "zerotrust added no seal: `ssh-keygen` ended";
         let error = signature(true, failed(), bytes.clone()).unwrap_err();
         assert!(error.starts_with(none), "{error}");
         // No input to write to is the same.

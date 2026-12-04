@@ -2654,7 +2654,9 @@ fn verify_with_the_key_file_needs_a_good_status_of_ssh_keygen() {
         "{output}"
     );
     assert!(!output.contains("PASS"), "{output}");
-    // The same program with a good status gives the verdict. Thus only the status made the
-    // difference above.
-    assert!(verify_with_status("0").1.starts_with("PASS seal 1 SHA256:"));
+    // The same program with a good status gives the verdict: status 0 and the PASS line.
+    // Thus only the status made the difference above.
+    let fingerprint = real_fingerprint(&key.with_extension("pub"));
+    let pass = (0, format!("PASS seal 1 {fingerprint}\n"));
+    assert_eq!(verify_with_status("0"), pass);
 }

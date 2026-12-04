@@ -3184,3 +3184,140 @@ fn seal_refuses_a_key_that_has_no_passphrase() {
     let fail = "FAIL data/iris.data: changed, block 1\n".to_string();
     assert_eq!(verify(&project, &anchor), (1, fail));
 }
+
+/// The owner can give `verify` the lowest number that the newest seal can have (SPEC.md,
+/// decision 8). A lower number gives FAIL, and `verify` stops: the anchor is an old copy, or a
+/// seal was deleted. Here an old copy of the anchor comes back with the old data. With no
+/// flag, that gives PASS with a lower number.
+#[test]
+fn verify_with_the_lowest_expected_number_finds_an_old_copy_of_the_anchor() {
+    let (project, anchor) = sealed_iris_project("seal_at_least");
+    let fingerprint = real_fingerprint(&owner_key(&anchor).with_extension("pub"));
+    // A copy of the anchor with seal 1 only, as an agent can keep it.
+    let old = anchor.with_file_name("old-anchor");
+    fs::create_dir_all(old.join("seals/1")).unwrap();
+    for name in [
+        "key.pub",
+        "seals/1/policy",
+        "seals/1/manifest",
+        "seals/1/seal",
+    ] {
+        fs::copy(anchor.join(name), old.join(name)).unwrap();
+    }
+    // The owner approves a change: seal 2.
+    fs::copy("tests/data/bezdekIris.data", project.join("data/iris.data")).unwrap();
+    assert_eq!(seal(&project, &anchor).0, 0);
+    let verify_with = |anchor: &Path, lowest: &str| {
+        let anchor = anchor.to_str().unwrap();
+        let flags = ["verify", "--anchor", anchor, "--seal-at-least", lowest];
+        run(&project, &flags)
+    };
+    let pass = |number: u64| (0, format!("PASS seal {number} {fingerprint}\n"));
+    let fail = |lowest: u64, found: u64| {
+        let line =
+            format!("FAIL number of the newest seal: expected {lowest} or higher, found {found}\n");
+        (1, line)
+    };
+    // The newest seal has the number 2. That is 1 or higher, and 2 or higher, and not 3.
+    assert_eq!(verify_with(&anchor, "1"), pass(2));
+    assert_eq!(verify_with(&anchor, "2"), pass(2));
+    assert_eq!(verify_with(&anchor, "3"), fail(3, 2));
+    // The old data comes back, with the old copy of the anchor. With no flag, that is PASS.
+    fs::copy("tests/data/iris.data", project.join("data/iris.data")).unwrap();
+    assert_eq!(verify(&project, &old), pass(1));
+    assert_eq!(verify_with(&old, "2"), fail(2, 1));
+    // `verify` stops at that line. Here the data differ from seal 2 also: no line says so.
+    assert_eq!(verify_with(&anchor, "3"), fail(3, 2));
+    // With a number that is not too low, `verify` compares the data as before.
+    let changed = (1, "FAIL data/iris.data: changed, block 1\n".to_string());
+    assert_eq!(verify_with(&anchor, "2"), changed);
+    // The flag works together with the expected fingerprint.
+    let old_text = old.to_str().unwrap();
+    let both = |lowest: &'static str| {
+        let flags = [
+            "verify",
+            "--anchor",
+            old_text,
+            "--fingerprint",
+            &fingerprint,
+        ];
+        run(
+            &project,
+            &[&flags[..], &["--seal-at-least", lowest]].concat(),
+        )
+    };
+    assert_eq!(both("1"), pass(1));
+    assert_eq!(both("2"), fail(2, 1));
+    // A different fingerprint gives its FAIL line, also with a number that is not too low.
+    let second = make_key(&anchor.with_file_name("."), "second", "ed25519");
+    let second = real_fingerprint(&second.with_extension("pub"));
+    let flags = ["verify", "--anchor", old_text, "--fingerprint", &second];
+    let line =
+        format!("FAIL key of the anchor: expected the fingerprint {second}, found {fingerprint}\n");
+    let result = run(&project, &[&flags[..], &["--seal-at-least", "1"]].concat());
+    assert_eq!(result, (1, line));
+    // The flag works together with the key file.
+    let owner = owner_key(&anchor);
+    let with_key = |lowest: &'static str| {
+        let flags = ["verify", "--anchor", old_text, "--key"];
+        let flags = [&flags[..], &[owner.to_str().unwrap()]].concat();
+        run(
+            &project,
+            &[&flags[..], &["--seal-at-least", lowest]].concat(),
+        )
+    };
+    assert_eq!(with_key("1"), pass(1));
+    assert_eq!(with_key("2"), fail(2, 1));
+    // The value is the number of a seal as zerotrust writes it: digits only, and no zero at
+    // the start. The first seal has the number 1: zero is not the number of a seal.
+    for value in [
+        "",
+        "x",
+        "0",
+        "+2",
+        "02",
+        "-1",
+        " 2",
+        "2 ",
+        "18446744073709551616",
+    ] {
+        let (status, output) = verify_with(&anchor, value);
+        assert_eq!(status, 2, "{value:?}: {output}");
+        let start = "ERROR `--seal-at-least` needs a number";
+        assert!(output.starts_with(start), "{value:?}: {output}");
+        assert_eq!(output.lines().count(), 1, "{value:?}: {output}");
+    }
+    // Only `verify` accepts the flag, and only one time.
+    let anchor_text = anchor.to_str().unwrap();
+    let key = owner_key(&anchor);
+    let cases = [
+        vec![
+            "verify",
+            "--anchor",
+            anchor_text,
+            "--seal-at-least",
+            "1",
+            "--seal-at-least",
+            "1",
+        ],
+        vec![
+            "seal",
+            "--anchor",
+            anchor_text,
+            "--key",
+            key.to_str().unwrap(),
+            "--seal-at-least",
+            "1",
+        ],
+        vec!["init", "--seal-at-least", "1"],
+    ];
+    for flags in cases {
+        let (status, output) = run(&project, &flags);
+        assert_eq!(status, 2, "{flags:?}: {output}");
+        assert!(
+            output.starts_with("ERROR Use: zerotrust"),
+            "{flags:?}: {output}"
+        );
+    }
+    assert!(!anchor.join("seals/3").exists() && !anchor.join("new").exists());
+}

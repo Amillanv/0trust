@@ -202,7 +202,7 @@ fn sign(
     // The block comes from the bytes that the owner signs below, and it comes before
     // `ssh-keygen` runs: the passphrase is the approval. The first seal has no block.
     if let Some(sealed) = &newest {
-        show_differences(number, sealed, policy, &manifest)?;
+        show_differences(number, sealed, policy, paths, &manifest)?;
     }
     let (policy, manifest) = (policy.as_bytes(), manifest.as_bytes());
     let text = seal::text(number, policy, manifest, before.as_deref());
@@ -230,12 +230,14 @@ fn sign(
 }
 
 /// Shows the block of `seal`: each difference between the newest seal and the new policy and
-/// manifest. As in `verify`, the policy is a difference if its bytes differ.
+/// manifest. As in `verify`, the policy is a difference if its bytes differ. `rules` are the
+/// paths of the new policy.
 /// No line starts with a path. Thus a file name cannot make a line that looks like a verdict.
 fn show_differences(
     number: u64,
     sealed: &(Vec<u8>, Vec<u8>),
     policy: &str,
+    rules: &[String],
     manifest: &str,
 ) -> Result<(), String> {
     let (sealed_policy, sealed) = sealed;
@@ -263,7 +265,27 @@ fn show_differences(
         "From seal {before} to the new seal {number}: {what}"
     ));
     if policy_changed {
-        line(&format!("~ {}: the policy changed", policy::FILE));
+        let name = policy::FILE;
+        line(&format!("~ {name}: the policy changed"));
+        // A rule that goes away is the most important change: it comes first. `seal` does
+        // not stop if it cannot read the sealed policy, because a new seal is the repair.
+        let text = std::str::from_utf8(sealed_policy).ok();
+        match text.and_then(|text| policy::parse(text).ok()) {
+            Some(sealed) => {
+                for (what, from, other) in
+                    [("removes", &sealed[..], rules), ("adds", rules, &sealed)]
+                {
+                    for rule in from.iter().filter(|rule| !other.contains(rule)) {
+                        line(&format!(
+                            "~ {name}: the policy {what} the rule {rule}: immutable"
+                        ));
+                    }
+                }
+            }
+            None => line(&format!(
+                "~ {name}: zerotrust cannot read the policy of seal {before}. It cannot show the rules that changed."
+            )),
+        }
     }
     for (path, sign, detail) in differences {
         match sign {

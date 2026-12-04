@@ -2750,3 +2750,77 @@ fn seal_adds_no_seal_if_the_work_folder_changed_while_ssh_keygen_ran() {
         assert_eq!(verify(&project, &anchor), pass(2), "{case}");
     }
 }
+
+/// A changed policy shows each rule that it removes and each rule that it adds, after the
+/// line of the policy. The rules that go away come first. The policy stays one difference.
+#[test]
+fn seal_shows_each_rule_that_a_changed_policy_removes_or_adds() {
+    let (project, anchor) = iris_project("seal_block_rules");
+    let write = |name: &str, text: &str| fs::write(project.join(name), text).unwrap();
+    for folder in ["eval", "old"] {
+        fs::create_dir(project.join(folder)).unwrap();
+    }
+    for file in ["eval/run.py", "old/a.csv", "notes.txt", "new.txt"] {
+        write(file, file);
+    }
+    let rules = |names: &[&str]| -> String {
+        let rule = |name: &&str| format!("  {name}: immutable\n");
+        format!(
+            "{IRIS_POLICY}{}",
+            names.iter().map(rule).collect::<String>()
+        )
+    };
+    write("zerotrust.yaml", &rules(&["notes.txt", "old/"]));
+    assert_eq!(seal(&project, &anchor).0, 0);
+    // The rule for `data/` stays. Two rules go away, and two rules are new.
+    write("zerotrust.yaml", &rules(&["eval/", "new.txt"]));
+    let fingerprint = real_fingerprint(&owner_key(&anchor).with_extension("pub"));
+    let expected = format!(
+        "From seal 1 to the new seal 2: 5 differences\n\
+        ~ zerotrust.yaml: the policy changed\n\
+        ~ zerotrust.yaml: the policy removes the rule notes.txt: immutable\n\
+        ~ zerotrust.yaml: the policy removes the rule old/: immutable\n\
+        ~ zerotrust.yaml: the policy adds the rule eval/: immutable\n\
+        ~ zerotrust.yaml: the policy adds the rule new.txt: immutable\n\
+        + eval/run.py\n\
+        + new.txt\n\
+        - notes.txt\n\
+        - old/a.csv\n\
+        {}\
+        seal 2 is in the anchor. Protected files: 3. Key: {fingerprint}\n",
+        approve_line(2)
+    );
+    assert_eq!(seal(&project, &anchor), (0, expected));
+    // `verify` does not change: one line for the policy, and the files agree with seal 2.
+    write("zerotrust.yaml", &rules(&["eval/"]));
+    let lines = "FAIL zerotrust.yaml: the policy changed\n".to_string();
+    assert_eq!(verify(&project, &anchor), (1, lines));
+}
+
+/// `seal` only compares the bytes of the sealed policy, and it continues if it cannot read
+/// that policy: a new seal is the repair. Then the block says that it cannot show the rules.
+#[test]
+fn seal_says_that_it_cannot_show_the_rules_of_a_sealed_policy_that_it_cannot_read() {
+    let (project, anchor) = sealed_iris_project("seal_block_rules_not_read");
+    // The owner signed a policy that this program does not read: it has an unknown key.
+    fs::write(
+        anchor.join("seals/1/policy"),
+        format!("{IRIS_POLICY}more: 1\n"),
+    )
+    .unwrap();
+    sign_by_hand(&anchor, 1, &owner_key(&anchor), NAMESPACE);
+    let fingerprint = real_fingerprint(&owner_key(&anchor).with_extension("pub"));
+    let expected = format!(
+        "From seal 1 to the new seal 2: 1 difference\n\
+        ~ zerotrust.yaml: the policy changed\n\
+        ~ zerotrust.yaml: zerotrust cannot read the policy of seal 1. It cannot show the rules that changed.\n\
+        {}\
+        seal 2 is in the anchor. Protected files: 1. Key: {fingerprint}\n",
+        approve_line(2)
+    );
+    assert_eq!(seal(&project, &anchor), (0, expected));
+    assert_eq!(
+        verify(&project, &anchor),
+        (0, format!("PASS seal 2 {fingerprint}\n"))
+    );
+}

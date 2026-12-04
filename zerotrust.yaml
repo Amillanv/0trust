@@ -1,8 +1,3 @@
-# The policy of zerotrust for this project. SPEC.md gives the rules.
-# Name each protected file or folder below `protected:`, with two spaces before it.
-# A folder ends with `/`. The only rule is `immutable`: no change. Example:
-#   data/train.csv: immutable
-#   evaluation/: immutable
 version: 1
 protected:
   tests/: immutable

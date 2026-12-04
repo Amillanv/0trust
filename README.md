@@ -102,7 +102,7 @@ An agent must not be able to write the anchor or to read the signing key.
   A block is 1 MiB, and the first block is block 1. The line shows 8 ranges at the most.
 - If the size of the file changed, the line also gives the two sizes and their difference in bytes: `size 5242880 to 5242881 (+1)`.
 - After a change that you approve, run `seal` again. `verify` uses the newest seal.
-- Before `ssh-keygen` signs, `seal` shows each difference from the newest seal. `~` is a changed file or policy, `+` is a new file, and `-` is an absent file. Your passphrase approves these differences.
+- Before `ssh-keygen` signs, `seal` shows each difference from the newest seal. `~` is a changed file or policy, `+` is a new file, and `-` is an absent file. For a changed policy, `seal` also shows each rule that the policy removes or adds. A `-` line with `no rule protects it now` is a file that lost its rule, not a deleted file. A `+` line with `a new rule protects it` is a file of a new rule. Your passphrase approves these differences.
 - Give the signing key a passphrase, and do not put the key into an `ssh-agent`. With no passphrase, or with a program that gives the passphrase, `seal` signs with no question: you get no moment to stop.
 - The variable `ZEROTRUST_ANCHOR` can give the anchor in place of `--anchor`.
 - A program that reads the verdict uses the status, not the text.

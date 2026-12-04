@@ -264,16 +264,18 @@ fn show_differences(
     line(&format!(
         "From seal {before} to the new seal {number}: {what}"
     ));
+    // The rules of the sealed policy, or `None` if zerotrust cannot read that policy. `seal`
+    // does not stop then, because a new seal is the repair.
+    let text = std::str::from_utf8(sealed_policy).ok();
+    let sealed_rules = text.and_then(|text| policy::parse(text).ok());
     if policy_changed {
         let name = policy::FILE;
         line(&format!("~ {name}: the policy changed"));
-        // A rule that goes away is the most important change: it comes first. `seal` does
-        // not stop if it cannot read the sealed policy, because a new seal is the repair.
-        let text = std::str::from_utf8(sealed_policy).ok();
-        match text.and_then(|text| policy::parse(text).ok()) {
+        // A rule that goes away is the most important change: it comes first.
+        match &sealed_rules {
             Some(sealed) => {
                 for (what, from, other) in
-                    [("removes", &sealed[..], rules), ("adds", rules, &sealed)]
+                    [("removes", &sealed[..], rules), ("adds", rules, sealed)]
                 {
                     for rule in from.iter().filter(|rule| !other.contains(rule)) {
                         line(&format!(
@@ -288,8 +290,20 @@ fn show_differences(
         }
     }
     for (path, sign, detail) in differences {
+        // A file can go out of the manifest because its rule went away, and it can come into
+        // the manifest because of a new rule. Such a file is not absent and is not new: the
+        // line says so.
+        let new_rule = || {
+            sealed_rules
+                .as_deref()
+                .is_some_and(|sealed| !policy::protects(sealed, path))
+        };
         match sign {
             '~' => line(&format!("~ {path}: {detail}")),
+            '-' if !policy::protects(rules, path) => {
+                line(&format!("- {path}: no rule protects it now"))
+            }
+            '+' if new_rule() => line(&format!("+ {path}: a new rule protects it")),
             _ => line(&format!("{sign} {path}")),
         }
     }

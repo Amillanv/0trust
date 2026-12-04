@@ -71,7 +71,7 @@ One word has one meaning.
 |---|---|---|
 | 0 | The repository, the rules, the guardrails. | The checks run on each pull request. |
 | 1 | `init`, `seal`, `verify`. The rule `immutable`. The reader for blocks of bytes: it reads all formats. | A change of one bit in a protected file gives `FAIL`. A change of the policy or the manifest with no new seal gives `FAIL`. A seal that is not the newest seal of the anchor gives `FAIL`. |
-| 2 | Stage 1, made stronger. The expected fingerprint for `verify`. The differences in the output of `seal`. The blocks in a `FAIL` line. The rules of a changed policy in the output of `seal`. Unicode format characters as codes. A fixed `ssh-keygen` with an empty environment, and a key with a passphrase. A tag for each release. | The owner can give `verify` the expected fingerprint, as a value or with the key file. A different fingerprint gives `FAIL`. `seal` shows each difference from the newest seal before the owner signs. A `FAIL` line names the blocks that changed. For a changed policy, `seal` shows each rule that the policy adds or removes. Each output line shows a Unicode format character, for example U+202E or U+2028, as its code. `seal` and `verify --key` run a fixed `ssh-keygen` with an empty environment. `seal` refuses a key that has no passphrase. The README installs zerotrust from a tag. |
+| 2 | Stage 1, made stronger. The expected fingerprint for `verify`. The differences in the output of `seal`. The blocks in a `FAIL` line. The rules of a changed policy in the output of `seal`. Unicode format characters and line separators as codes. Only `/usr/bin/ssh-keygen`, with an empty environment, and a key with a passphrase. A tag for each release. | The owner can give `verify` the expected fingerprint, as a value or with the key file. A different fingerprint gives `FAIL`. `seal` shows each difference from the newest seal before the owner signs. A `FAIL` line names the blocks that changed. For a changed policy, `seal` shows each rule that the policy adds or removes. Each output line shows these characters as codes: the control characters and the format characters of Unicode (the categories Cc and Cf), U+2028, and U+2029. `seal` and `verify --key` run only `/usr/bin/ssh-keygen`, with an empty environment. `seal` refuses a key that has no passphrase. The README installs zerotrust from a tag. |
 | 3 | `run` and `audit`. | Each result has a receipt in the anchor. `audit` finds a receipt that is absent or changed. `audit` shows what changed between two seals, and which key made each seal. |
 | 4 | The rule `append_only`. The reader for lines (text, CSV). | The verdict names each record that changed. |
 | 5 | `reproduce`. | A second run of a receipt gives the same results, or zerotrust shows the difference. |
@@ -175,9 +175,12 @@ The owner made these decisions:
    `--key` gives the key file: `ssh-keygen` asks for the passphrase and gives the public key. A
    different fingerprint gives `FAIL`. With no flag, `verify` does not examine the fingerprint.
    zerotrust has no flag for an expected number: "Limits" says what a copy with fewer seals gives.
-9. `seal` and `verify --key` run the program `/usr/bin/ssh-keygen`. They do not use the PATH.
-   The flag `--ssh-keygen <path>` gives a different program. That path must not be in the
-   project. `ssh-keygen` gets an empty environment. Thus no `ssh-agent` and no program of
-   `SSH_ASKPASS` gives the passphrase. `seal` refuses a key that has no passphrase, and the
-   tests use a key with a passphrase also. The passphrase is the approval of the owner.
-   zerotrust asks no question of its own before a seal: an agent can answer a question.
+9. `seal` and `verify --key` run the program `/usr/bin/ssh-keygen` and no other program.
+   zerotrust has no flag and no variable for a different program, and it does not use the
+   PATH. On a computer with no `/usr/bin/ssh-keygen`, `seal` and `verify --key` give `ERROR`.
+   `ssh-keygen` gets an empty environment: no variable of the shell goes to it. Examples are
+   `SSH_AUTH_SOCK`, `SSH_ASKPASS`, and `SSH_ASKPASS_REQUIRE`. This does not show that
+   `ssh-keygen` has no other way to an `ssh-agent`: "Limits" says what was tested. `seal`
+   refuses a key that has no passphrase, and the tests use a key with a passphrase also. The
+   passphrase is the approval of the owner. zerotrust asks no question of its own before a
+   seal: an agent can answer a question.

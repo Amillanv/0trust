@@ -302,9 +302,9 @@ mod tests {
     #[test]
     fn the_command_is_only_the_named_file_with_an_empty_environment() {
         // An absent program gives the error of the system, with the cause.
-        let error = program("/absent/ssh-keygen").output().map_err(cannot_run);
-        let start = "cannot run `/usr/bin/ssh-keygen` to its end: No such file";
-        assert!(error.unwrap_err().starts_with(start));
+        let error = program("/absent/ssh-keygen").output().unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::NotFound);
+        assert!(cannot_run(error).starts_with("cannot run `/usr/bin/ssh-keygen` to its end: "));
         assert_eq!(SSH_KEYGEN, "/usr/bin/ssh-keygen");
         // This test has variables, for example the PATH. The program gets none of them.
         let shown = program("/usr/bin/env").output().unwrap();

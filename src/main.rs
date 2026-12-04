@@ -181,7 +181,7 @@ fn seal(flag: Option<&str>, key_file: &str) -> Result<ExitCode, String> {
     // The passphrase is the approval of the owner (SPEC.md, decision 9).
     if seal::has_no_passphrase(key_file)? {
         return Err(format!(
-            "zerotrust added no seal: the key `{key_file}` has no passphrase. Your passphrase is your approval of a seal. Give the key a passphrase with `ssh-keygen -p -f {key_file}`, and then run `zerotrust seal` again."
+            "zerotrust added no seal: the key `{key_file}` has no passphrase. Your passphrase is your approval of a seal. Give the key a passphrase with `ssh-keygen -p -f <key file>`, and then run `zerotrust seal` again."
         ));
     }
     // The work folder comes first: it is the lock. Thus the number, the files, and the

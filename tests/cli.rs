@@ -3160,7 +3160,7 @@ fn seal_refuses_a_key_that_has_no_passphrase() {
     let refused = |number: u64| {
         // The ERROR line is the only line: `seal` shows no block for a key that it refuses.
         let line = format!(
-            "ERROR zerotrust added no seal: the key `{0}` has no passphrase. Your passphrase is your approval of a seal. Give the key a passphrase with `ssh-keygen -p -f {0}`, and then run `zerotrust seal` again.\n",
+            "ERROR zerotrust added no seal: the key `{}` has no passphrase. Your passphrase is your approval of a seal. Give the key a passphrase with `ssh-keygen -p -f <key file>`, and then run `zerotrust seal` again.\n",
             open.display()
         );
         assert_eq!(seal_with_key(&project, &anchor, &open), (2, line));
@@ -3169,8 +3169,16 @@ fn seal_refuses_a_key_that_has_no_passphrase() {
     };
     // The first seal.
     refused(1);
-    // The key file with the passphrase makes seal 1. Then a protected byte changes.
+    // The key file with the passphrase makes seal 1.
     assert_eq!(seal(&project, &anchor).0, 0);
+    // `verify --key` does not refuse the key file with no passphrase: decision 9 names only
+    // `seal`. `ssh-keygen` asks nothing, and the verdict is the verdict of the key of the owner.
+    let fingerprint = real_fingerprint(&owner_key(&anchor).with_extension("pub"));
+    let (anchor_text, open_text) = (anchor.to_str().unwrap(), open.to_str().unwrap());
+    let flags = ["verify", "--anchor", anchor_text, "--key", open_text];
+    let pass = (0, format!("PASS seal 1 {fingerprint}\n"));
+    assert_eq!(run(&project, &flags), pass);
+    // Then a protected byte changes.
     fs::copy("tests/data/bezdekIris.data", project.join("data/iris.data")).unwrap();
     refused(2);
     let fail = "FAIL data/iris.data: changed, block 1\n".to_string();

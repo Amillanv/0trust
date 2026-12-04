@@ -46,12 +46,20 @@ zerotrust does not do these things today:
 ## Speed
 
 zerotrust reads each byte one time and makes the hashes on all processors. These are measured
-speeds of `verify` on an Apple M3 Pro with 12 processors, with the files in the memory of the system.
+times of `verify`: the release build on an Apple M3 Pro with 12 processors, 36 GB of memory, and
+its internal disk. Each time is the median of 3 runs.
 
-| Data | Speed |
-|---|---|
-| HIGGS: one file of 8.0 GB | 3.0 GB in a second |
-| 100000 generated files of 2 KB each | 20000 files in a second |
+| Data | Cold cache | Warm cache | Peak memory |
+|---|---|---|---|
+| HIGGS: one file of 8.0 GB | 2.2 seconds (3.7 GB in a second) | 2.1 seconds (3.9 GB in a second) | 87 MB |
+| 100000 generated files of 2 KB each | 4.4 seconds (23000 files in a second) | 2.2 seconds (46000 files in a second) | 51 MB |
+
+With a cold cache, no file is in the memory of the system. For the large file, the hashes are the limit, not this disk. To measure on a Mac, seal the data as in "Use". Then run these two commands, and run the second command again:
+
+    sudo purge
+    /usr/bin/time -l zerotrust verify --anchor <anchor>
+
+`purge` empties the file cache of the system. Thus the first run is the cold cache, and the second run is the warm cache. In the output, `real` is the time in seconds, and `maximum resident set size` is the peak memory in bytes. This command makes the small files in the folder `data`: `head -c 204800000 /dev/urandom | split -a 5 -b 2048 - data/f`. We did not measure on Linux.
 
 ## Install
 
@@ -63,11 +71,7 @@ software from other people. Install zerotrust from a clone of this repository:
     zerotrust --version
 
 If the shell does not find `zerotrust`, add `~/.cargo/bin` to the PATH. `cargo install --git` does
-not work for this repository. The repository uses the SHA-256 object format of git, and `cargo`
-1.85 cannot read that format.
-
-To build and not install, run `cargo build --release` in the clone. The program is
-`target/release/zerotrust`.
+not work here: `cargo` 1.85 cannot read the SHA-256 object format of git that this repository uses.
 
 ## Use
 
@@ -174,7 +178,6 @@ zerotrust obeys its own idea: the guard that examines a change comes from `main`
 | Actions policy `pull_request_target` | GitHub stops the event `pull_request_target` on a public repository by default. This policy of the repository permits it, because `guard` and `ai-review` must run from `main`. The owner set it in the settings. |
 
 The AI review is advice. The deterministic checks and the owner decide.
-
 The rules do not enforce a second approval: the owner merges each change. The guard counts the
 tests, but it does not read them. A pull request that changes only protected paths can change the
 `test` workflow. Thus the owner reads each change to a test and each change to a protected path.
@@ -187,12 +190,9 @@ Read [CLAUDE.md](CLAUDE.md). The rules are the same for a person and for an agen
 
 The two files in `tests/data/` are copies of the Iris data set from the UCI Machine Learning
 Repository, with no change. Their license is CC BY 4.0, not the license of the code.
-
 Fisher, R. (1936). Iris [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C56C76
 
-The first speed in "Speed" is for the HIGGS data set. It is not in this repository.
-
-Whiteson, D. (2014). HIGGS [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C5V312
+The large file in "Speed" is the HIGGS data set. It is not in this repository. Whiteson, D. (2014). HIGGS [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C5V312
 
 ## License
 

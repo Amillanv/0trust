@@ -2929,3 +2929,133 @@ fn an_output_line_shows_each_format_character_and_line_separator_as_its_code() {
         FAIL data/c\\u{2028}PASS seal 1: new file\n";
     assert_eq!(verify(&project, &anchor), (1, lines.to_string()));
 }
+
+/// Runs zerotrust at a false terminal, as the owner does at a keyboard. The program `script`
+/// gives the terminal. The test waits for the question of `ssh-keygen` and then types the
+/// answer: `ssh-keygen` discards each character that comes before its question. No variable
+/// names a program that gives the passphrase. Thus the terminal is the only way to give it.
+/// Gives the exit status and the standard output of zerotrust.
+#[cfg(unix)]
+fn run_at_terminal(project: &Path, args: &[&str], answer: &str) -> (i32, String) {
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+    let (out, status) = (
+        project.with_file_name("out"),
+        project.with_file_name("status"),
+    );
+    let _ = (fs::remove_file(&out), fs::remove_file(&status));
+    // One line for the shell. zerotrust writes its standard output into a file, and the shell
+    // writes the status into a file. Thus the two have no text of the terminal in them.
+    let quote = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
+    let program = [env!("CARGO_BIN_EXE_zerotrust")];
+    let words: Vec<String> = program.iter().chain(args).map(|word| quote(word)).collect();
+    let (out_text, status_text) = (out.to_str().unwrap(), status.to_str().unwrap());
+    let line = format!(
+        "{} > {}; echo $? > {}",
+        words.join(" "),
+        quote(out_text),
+        quote(status_text)
+    );
+    // The `script` of Linux and the `script` of macOS take their arguments in a different order.
+    let mut command = Command::new("script");
+    match cfg!(target_os = "linux") {
+        true => command.args(["-q", "-e", "-c", &line, "/dev/null"]),
+        false => command.args(["-q", "/dev/null", "/bin/sh", "-c", &line]),
+    };
+    command
+        .current_dir(project)
+        .env_remove("SSH_ASKPASS")
+        .env_remove("SSH_ASKPASS_REQUIRE");
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = command.spawn().unwrap();
+    // The keyboard of the false terminal. It stays open until the program ends.
+    let mut keyboard = child.stdin.take().unwrap();
+    // A thread reads the text of the terminal while the program runs.
+    let mut screen = child.stdout.take().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let copy = Arc::clone(&seen);
+    let reader = std::thread::spawn(move || {
+        let mut part = [0u8; 1024];
+        while let Ok(count) = screen.read(&mut part) {
+            if count == 0 {
+                break;
+            }
+            copy.lock().unwrap().extend_from_slice(&part[..count]);
+        }
+    });
+    let question = b"Enter passphrase";
+    let asked = || {
+        seen.lock()
+            .unwrap()
+            .windows(question.len())
+            .any(|part| part == question)
+    };
+    let (start, mut typed) = (Instant::now(), false);
+    // A program that does not end fails the test. It does not stop the tests.
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(10) {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("zerotrust did not end at the false terminal");
+        }
+        if !typed && asked() {
+            keyboard
+                .write_all(format!("{answer}\n").as_bytes())
+                .unwrap();
+            keyboard.flush().unwrap();
+            typed = true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(keyboard);
+    reader.join().unwrap();
+    // The text of the terminal is only for a failure of the test method. It has no answer:
+    // `ssh-keygen` shows no character of an answer that comes after its question.
+    let screen = String::from_utf8_lossy(&seen.lock().unwrap()).replace(answer, "<the answer>");
+    let read = |file: &Path| {
+        fs::read_to_string(file)
+            .unwrap_or_else(|e| panic!("no {}: {e}. Terminal: {screen}", file.display()))
+    };
+    let status: i32 = read(&status).trim().parse().unwrap();
+    (status, read(&out))
+}
+
+/// The owner gives the passphrase at a terminal. Here zerotrust runs at a false terminal with
+/// the real `ssh-keygen`, and the test types the passphrase after the question. No program
+/// gives the passphrase.
+#[cfg(unix)]
+#[test]
+fn seal_and_verify_with_the_key_file_take_the_passphrase_at_a_terminal() {
+    let (project, anchor) = iris_project("terminal_passphrase");
+    let passphrase = new_passphrase();
+    let (key, _) = locked_key(&anchor.with_file_name("."), &passphrase);
+    fs::remove_file(anchor.join("key.pub")).unwrap();
+    assert_eq!(init_key(&project, &anchor, &key.with_extension("pub")).0, 0);
+    let fingerprint = real_fingerprint(&key.with_extension("pub"));
+    let (anchor_text, key_text) = (anchor.to_str().unwrap(), key.to_str().unwrap());
+    let seal = ["seal", "--anchor", anchor_text, "--key", key_text];
+    // A wrong passphrase: `ssh-keygen` does not sign, and the anchor gets no seal.
+    let (status, output) = run_at_terminal(&project, &seal, "not the passphrase");
+    assert_eq!(status, 2, "{output}");
+    assert!(
+        output.starts_with("ERROR ") && output.contains("did not sign"),
+        "{output}"
+    );
+    assert!(!anchor.join("seals").exists() && !anchor.join("new").exists());
+    // The passphrase of the key.
+    let line = format!("seal 1 is in the anchor. Protected files: 1. Key: {fingerprint}\n");
+    assert_eq!(run_at_terminal(&project, &seal, &passphrase), (0, line));
+    let verify = ["verify", "--anchor", anchor_text, "--key", key_text];
+    let pass = (0, format!("PASS seal 1 {fingerprint}\n"));
+    assert_eq!(run_at_terminal(&project, &verify, &passphrase), pass);
+    // `verify --key` with a wrong passphrase gets no public key. That is not a verdict.
+    let (status, output) = run_at_terminal(&project, &verify, "not the passphrase");
+    assert_eq!(status, 2, "{output}");
+    assert!(
+        output.starts_with("ERROR ") && output.contains("did not give the public key"),
+        "{output}"
+    );
+}

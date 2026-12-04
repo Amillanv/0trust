@@ -32,7 +32,7 @@ the project. `verify` compares the project with the newest seal.
 
 A list of hashes in the project cannot do this, because an agent can write that list.
 
-zerotrust does not do these things today:
+zerotrust does not do these things today. "Limits" in [SPEC.md](SPEC.md) has the full list.
 
 - It does not link a result to the run that made it. That is Stage 3.
 - It does not find a change that an agent takes back before `verify` reads the file.
@@ -40,8 +40,6 @@ zerotrust does not do these things today:
 - It does not protect the anchor or the key. On the computer of the owner, an agent can often
   write the anchor and read the key file.
 - It does not know each way for `ssh-keygen` to sign with no passphrase. `seal` gives `ssh-keygen` an empty environment: no variable of your shell goes to it, for example `SSH_AUTH_SOCK` or `SSH_ASKPASS`. We tested no other way.
-
-"Limits" in [SPEC.md](SPEC.md) has the full list.
 
 ## Speed
 
@@ -54,24 +52,27 @@ its internal disk. Each time is the median of 3 runs.
 | HIGGS: one file of 8.0 GB | 2.2 seconds (3.7 GB in a second) | 2.1 seconds (3.9 GB in a second) | 87 MB |
 | 100000 generated files of 2 KB each | 4.4 seconds (23000 files in a second) | 2.2 seconds (46000 files in a second) | 51 MB |
 
-With a cold cache, no file is in the memory of the system. For the large file, the hashes are the limit, not this disk. To measure on a Mac, seal the data as in "Use". Then run these two commands, and run the second command again:
-
-    sudo purge
-    /usr/bin/time -l zerotrust verify --anchor <anchor>
-
-`purge` empties the file cache of the system. Thus the first run is the cold cache, and the second run is the warm cache. In the output, `real` is the time in seconds, and `maximum resident set size` is the peak memory in bytes. This command makes the small files in the folder `data`: `head -c 204800000 /dev/urandom | split -a 5 -b 2048 - data/f`. We did not measure on Linux.
+With a cold cache, no file is in the memory of the system. For the large file, the hashes are the limit, not this disk. To measure on a Mac, seal the data as in "Use". Then run `sudo purge`, and run `/usr/bin/time -l zerotrust verify --anchor <anchor>` two times. `purge` empties the file cache of the system. Thus the first run is the cold cache, and the second run is the warm cache. In the output, `real` is the time in seconds, and `maximum resident set size` is the peak memory in bytes. This command makes the small files in the folder `data`: `head -c 204800000 /dev/urandom | split -a 5 -b 2048 - data/f`. We did not measure on Linux.
 
 ## Install
 
-zerotrust is not on crates.io and not on PyPI. The packages with that name there are different
-software from other people. Install zerotrust from a clone of this repository:
+zerotrust is not on crates.io or PyPI: the packages with that name there are from other people.
 
-    git clone https://github.com/Amillanv/zerotrust
-    cargo install --locked --path zerotrust
-    zerotrust --version
+| Platform | File of the release `v0.1.0-alpha.1` | The tests ran on |
+|---|---|---|
+| macOS, Apple Silicon | `zerotrust-0.1.0-alpha.1-aarch64-apple-darwin.tar.gz` | macOS 15 and macOS 26 |
+| Linux, x86-64 | `zerotrust-0.1.0-alpha.1-x86_64-unknown-linux-musl.tar.gz` | Ubuntu 24.04 |
+| Linux, ARM64 | `zerotrust-0.1.0-alpha.1-aarch64-unknown-linux-musl.tar.gz` | Ubuntu 24.04 |
 
-If the shell does not find `zerotrust`, add `~/.cargo/bin` to the PATH. `cargo install --git` does
-not work here: `cargo` 1.85 cannot read the SHA-256 object format of git that this repository uses.
+A different system, for example Intel macOS or Windows, has no file and no test. The Linux programs are static: they need no library of the system. `verify` needs no other program. `seal` and `verify --key` need `/usr/bin/ssh-keygen`: we tested OpenSSH 9.6 and 10.2. To build from source, you need Rust 1.85: run `git clone --branch v0.1.0-alpha.1 https://github.com/Amillanv/zerotrust`, and then `cargo install --locked --path zerotrust`. If the shell does not find `zerotrust` after that, add `~/.cargo/bin` to the PATH. `cargo install --git` does not work here: `cargo` 1.85 cannot read the SHA-256 object format of git that this repository uses.
+
+To install a release file, download it and `SHA256SUMS`, and examine the two. The hash check finds a damaged download. The attestation shows that a workflow of this repository built the file. Then `tar -xzf "$file"` makes a folder with the program `zerotrust`: put the program into a folder of your PATH. This example is for macOS, and it needs `gh`, the GitHub CLI:
+
+    release=https://github.com/Amillanv/zerotrust/releases/download/v0.1.0-alpha.1
+    file=zerotrust-0.1.0-alpha.1-aarch64-apple-darwin.tar.gz
+    curl -fL -O "$release/$file" -O "$release/SHA256SUMS"
+    shasum -a 256 --ignore-missing -c SHA256SUMS
+    gh attestation verify "$file" --repo Amillanv/zerotrust
 
 ## Use
 

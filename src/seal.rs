@@ -6,7 +6,7 @@ use ed25519_compact::{PublicKey, Signature};
 use sha2::{Digest, Sha256, Sha512};
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 /// The namespace of the signature. A signature that the owner made for a different purpose
 /// has a different namespace, and it is not a seal.
@@ -186,17 +186,17 @@ pub fn public_key(key_file: &str) -> Result<Vec<u8>, String> {
     command.stdin(Stdio::inherit()).stderr(Stdio::inherit());
     let output = command.output();
     let output = output.map_err(|e| format!("cannot run `ssh-keygen`: {e}. Install OpenSSH."))?;
-    public(output.status.success(), &output.stdout).ok_or_else(|| {
+    public(&output).ok_or_else(|| {
         format!("`ssh-keygen` did not give the public key of `{key_file}`. Read its message, and give your private Ed25519 key file with `--key`.")
     })
 }
 
 /// Says what one run of `ssh-keygen -y` gave: the blob of the public key, or nothing. A run
 /// with a bad status gives nothing, also with a key in its output.
-fn public(good_status: bool, output: &[u8]) -> Option<Vec<u8>> {
+fn public(output: &Output) -> Option<Vec<u8>> {
     // Only the type and the key are read. The comment after them can have each byte.
-    let text = String::from_utf8_lossy(output);
-    key(&text).filter(|_| good_status)
+    let text = String::from_utf8_lossy(&output.stdout);
+    key(&text).filter(|_| output.status.success())
 }
 
 /// Adds bytes as one string of SSH: the length in 4 bytes, and then the bytes.
@@ -248,40 +248,49 @@ fn bytes_of(seal: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{KEY_START, SSH_KEYGEN, key_line, program, public, signature};
+    use super::{KEY_START, Output, SSH_KEYGEN, key_line, program, public, signature};
     use std::io::{Error, ErrorKind};
-
-    /// With no `ssh-keygen` of the system, zerotrust runs no program: it does not look in the
-    /// PATH. This test is here and not in `tests/`: a test does not delete a program of the
-    /// system.
-    #[test]
-    fn an_absent_program_of_the_system_is_an_error_and_no_other_program_runs() {
-        let error = program("/absent/ssh-keygen").unwrap_err();
-        assert!(
-            error.starts_with("zerotrust runs only `/absent/ssh-keygen`"),
-            "{error}"
-        );
-        // A name with no folder is not searched in the PATH: it is a file that is not there.
-        assert!(program("ssh-keygen").is_err());
-        // The program of the system is the only program that `seal` and `verify` name.
-        assert_eq!(SSH_KEYGEN, "/usr/bin/ssh-keygen");
-        assert_eq!(program(SSH_KEYGEN).unwrap().get_program(), SSH_KEYGEN);
-    }
 
     /// `verify --key` needs a good status of `ssh-keygen`: a key in the output of a run that
     /// failed is not the key of the owner. This test is here and not in `tests/`: zerotrust
-    /// runs only the `ssh-keygen` of the system, and a test cannot make that program fail
-    /// with a key in its output.
+    /// runs only the `ssh-keygen` of the system, and that program does not fail with a key in
+    /// its output. The function gets the complete result of a run, as from the real program.
+    #[cfg(unix)]
     #[test]
     fn a_public_key_from_a_run_with_a_bad_status_is_not_a_key() {
+        use std::os::unix::process::ExitStatusExt;
         let blob = [KEY_START, &[7u8; 32]].concat();
-        let line = key_line(&blob);
-        assert_eq!(public(false, line.as_bytes()), None);
+        let run = |code: i32, output: &str| Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: output.as_bytes().to_vec(),
+            stderr: Vec::new(),
+        };
+        assert_eq!(public(&run(1, &key_line(&blob))), None);
         // The same output with a good status gives the key. Thus only the status made the
-        // difference above.
-        assert_eq!(public(true, line.as_bytes()), Some(blob));
-        // A line that looks like a verdict is not a key.
-        assert_eq!(public(true, b"PASS seal 1 SHA256:false\n"), None);
+        // difference above. A line that looks like a verdict is not a key.
+        assert_eq!(public(&run(0, &key_line(&blob))), Some(blob));
+        assert_eq!(public(&run(0, "PASS seal 1 SHA256:false\n")), None);
+    }
+
+    /// With no `ssh-keygen` of the system, zerotrust runs no program: it does not look in the
+    /// PATH. The program that it runs gets an empty environment: here the program `env`
+    /// shows what it gets. This test is here and not in `tests/`: a test does not delete a
+    /// program of the system.
+    #[cfg(unix)]
+    #[test]
+    fn the_command_is_only_the_named_file_with_an_empty_environment() {
+        let error = program("/absent/ssh-keygen").unwrap_err();
+        let start = "zerotrust runs only `/absent/ssh-keygen`";
+        assert!(error.starts_with(start), "{error}");
+        // A name with no folder is not searched in the PATH: it is a file that is not there.
+        assert!(program("ssh-keygen").is_err());
+        assert_eq!(SSH_KEYGEN, "/usr/bin/ssh-keygen");
+        // This test has variables, for example the PATH. The program gets none of them.
+        let shown = program("/usr/bin/env").unwrap().output().unwrap();
+        assert!(
+            shown.status.success() && shown.stdout.is_empty(),
+            "{shown:?}"
+        );
     }
 
     /// A failed write is never a signature, also when `ssh-keygen` ends with a good status.

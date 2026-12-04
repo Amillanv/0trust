@@ -2663,26 +2663,41 @@ fn verify_with_the_key_file_needs_a_good_status_of_ssh_keygen() {
 
 /// `seal` examines the work folder on the disk before the new seal gets its number. Here a
 /// program changes that folder while `ssh-keygen` runs: the time of the passphrase. `seal`
-/// adds no seal, and the anchor is as before.
+/// adds no seal, and the anchor is as before. `seal` also writes through no link, and it
+/// changes no file that the program put there.
 #[cfg(unix)]
 #[test]
 fn seal_adds_no_seal_if_the_work_folder_changed_while_ssh_keygen_ran() {
     use std::os::unix::fs::PermissionsExt;
+    // Each case: a name, the change, and the path that the ERROR line must name.
     let cases = [
-        ("manifest", "echo late >> \"$ZT_NEW/manifest\""),
-        ("policy", "echo late >> \"$ZT_NEW/policy\""),
+        (
+            "manifest",
+            "echo late >> \"$ZT_NEW/manifest\"",
+            "new/manifest",
+        ),
+        ("policy", "echo late >> \"$ZT_NEW/policy\"", "new/policy"),
+        ("absent", "rm \"$ZT_NEW/policy\"", "new/policy"),
         // The work folder becomes a link to a folder that has the same files.
         (
             "link",
             "mv \"$ZT_NEW\" \"$ZT_NEW.real\" && ln -s \"$ZT_NEW.real\" \"$ZT_NEW\"",
+            "new",
         ),
         // One file becomes a link to a file that has the same bytes.
         (
             "file_link",
             "mv \"$ZT_NEW/manifest\" \"$ZT_NEW.copy\" && ln -s \"$ZT_NEW.copy\" \"$ZT_NEW/manifest\"",
+            "new/manifest",
+        ),
+        // The name `seal` is a link to a different file, before zerotrust writes that name.
+        (
+            "seal_link",
+            "echo victim > \"$ZT_NEW.victim\" && ln -s \"$ZT_NEW.victim\" \"$ZT_NEW/seal\"",
+            "new/seal",
         ),
     ];
-    for (case, change) in cases {
+    for (case, change, named) in cases {
         let (project, anchor) = sealed_iris_project(&format!("seal_work_folder_{case}"));
         // This program makes the change, and then it runs the real `ssh-keygen`.
         let tools = anchor.with_file_name("tools");
@@ -2697,23 +2712,30 @@ fn seal_adds_no_seal_if_the_work_folder_changed_while_ssh_keygen_ran() {
         command.env("ZT_NEW", anchor.join("new"));
         let (status, output) = finish(command);
         assert_eq!(status, 2, "{case}: {output}");
-        // The block comes first, and then one ERROR line.
+        // The block comes first, and then one ERROR line. The line names the path, and it
+        // does not say that it knows the cause.
         let block = format!(
             "From seal 1 to the new seal 2: no difference. Seal 2 has the same policy and the same files as seal 1.\n{}",
             approve_line(2)
         );
-        let error = output.strip_prefix(&block).unwrap_or_default();
-        assert!(
-            error.starts_with("ERROR zerotrust added no seal: the work folder")
-                && error.lines().count() == 1,
-            "{case}: {output}"
+        let error = format!(
+            "ERROR zerotrust added no seal: `{}` in the anchor is not what `seal` wrote. If a different program writes into the anchor, stop it. Then run `zerotrust seal` again.\n",
+            anchor.join(named).display()
         );
+        assert_eq!(output, format!("{block}{error}"), "{case}");
         // The anchor has seal 1 only, and no work folder.
         assert!(
             fs::symlink_metadata(anchor.join("seals/2")).is_err(),
             "{case}"
         );
         assert!(fs::symlink_metadata(anchor.join("new")).is_err(), "{case}");
+        // zerotrust wrote no file through the link of the folder, and it did not change the
+        // file behind the link `seal`.
+        assert!(!anchor.join("new.real/seal").exists(), "{case}");
+        if case == "seal_link" {
+            let victim = fs::read_to_string(anchor.join("new.victim")).unwrap();
+            assert_eq!(victim, "victim\n");
+        }
         // The verdict is the verdict of seal 1. The next `seal` adds seal 2.
         let fingerprint = real_fingerprint(&owner_key(&anchor).with_extension("pub"));
         let pass = |number: u64| (0, format!("PASS seal {number} {fingerprint}\n"));

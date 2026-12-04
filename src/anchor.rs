@@ -3,6 +3,7 @@
 
 use crate::manifest::is_folder;
 use std::fs;
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 /// The variable that gives the anchor when the flag `--anchor` is absent.
@@ -105,17 +106,79 @@ pub fn begin(anchor: &Path) -> Result<PathBuf, String> {
     Ok(new)
 }
 
-/// Says if the work folder is as `seal` wrote it: a folder, with each of these files and its
-/// bytes. `seal` waits for the passphrase after it writes the first files. A program that can
-/// write the anchor can change the folder in that time.
-pub fn is_as_written(new: &Path, files: &[(&str, &[u8])]) -> bool {
-    // `is_folder` gives an error for a link. `seal` wrote no link.
-    matches!(is_folder(new), Ok(Some(true)))
-        && files.iter().all(|(name, bytes)| {
-            let path = new.join(name);
-            matches!(is_folder(&path), Ok(Some(false)))
-                && fs::read(&path).is_ok_and(|read| read == *bytes)
-        })
+/// The error for a part of the work folder that is not what `seal` wrote. It names the path.
+/// It does not say that it knows the cause.
+fn changed(path: &Path) -> String {
+    format!(
+        "zerotrust added no seal: `{}` in the anchor is not what `seal` wrote. If a different program writes into the anchor, stop it. Then run `zerotrust seal` again.",
+        path.display()
+    )
+}
+
+/// The error for a read or a write of the work folder that failed.
+fn failed(what: &str, path: &Path, e: &std::io::Error) -> String {
+    match e.kind() {
+        // An absent file, or a name that is there before the write, is a change of the folder.
+        ErrorKind::NotFound | ErrorKind::AlreadyExists => changed(path),
+        _ => format!(
+            "zerotrust added no seal: cannot {what} `{}`: {e}. Repair the cause, and then run `zerotrust seal` again.",
+            path.display()
+        ),
+    }
+}
+
+/// Writes one file into the work folder. The folder must be a folder and not a link, and the
+/// name must not be there. Thus zerotrust does not write through a link, and it does not
+/// change a file that a different program put there.
+pub fn write(new: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+    if !matches!(is_folder(new), Ok(Some(true))) {
+        return Err(changed(new));
+    }
+    let path = new.join(name);
+    let fail = |e: std::io::Error| failed("write", &path, &e);
+    // `create_new` gives an error if the name is there, also if the name is a link.
+    let mut options = fs::File::options();
+    let mut file = options
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(fail)?;
+    file.write_all(bytes).map_err(fail)
+}
+
+/// Examines the work folder before it gets its number. `seal` waits for the passphrase after
+/// it writes the first files, and a program that can write the anchor can change the folder
+/// in that time. The folder must be a folder, and each file must be a file with the bytes of
+/// the new seal. A link is not one of them.
+///
+/// This reads one file after the other. It shows that each file was good when zerotrust read
+/// it. It does not show more: a program that can write the anchor can change a file after
+/// that read, or after `seal` ends. `verify` finds such a change.
+pub fn examine(new: &Path, policy: &[u8], manifest: &[u8], seal: &[u8]) -> Result<(), String> {
+    let kind = |path: &Path| match fs::symlink_metadata(path) {
+        Ok(data) => Ok(data.file_type()),
+        Err(e) => Err(failed("read", path, &e)),
+    };
+    if !kind(new)?.is_dir() {
+        return Err(changed(new));
+    }
+    for (name, bytes) in [("policy", policy), ("manifest", manifest), ("seal", seal)] {
+        let path = new.join(name);
+        if !kind(&path)?.is_file() {
+            return Err(changed(&path));
+        }
+        let fail = |e: std::io::Error| failed("read", &path, &e);
+        // The read stops one byte after the correct length. That byte shows a longer file,
+        // and a file of each size uses only the memory of the correct file.
+        let limit = bytes.len() as u64 + 1;
+        let mut read = Vec::new();
+        let file = fs::File::open(&path).map_err(fail)?;
+        file.take(limit).read_to_end(&mut read).map_err(fail)?;
+        if read != bytes {
+            return Err(changed(&path));
+        }
+    }
+    Ok(())
 }
 
 /// Gives the work folder its number in one step. Thus a folder with a number is always
@@ -144,4 +207,96 @@ pub fn read(anchor: &Path, number: u64, name: &str) -> Result<Vec<u8>, String> {
     is_folder(&path)?;
     let end = format!("Seal {number} is not complete.");
     fs::read(&path).map_err(|e| format!("cannot read `{}`: {e}. {end}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{examine, write};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    /// The words of the error for a part of the work folder that is not what `seal` wrote.
+    const NOT_WRITTEN: &str = "in the anchor is not what `seal` wrote.";
+
+    /// Makes a work folder for one test, with the three files as `seal` writes them.
+    fn work_folder(name: &str) -> PathBuf {
+        let name = format!("zerotrust-{}-{name}", std::process::id());
+        let root = std::env::temp_dir().join(name);
+        let _ = fs::remove_dir_all(&root);
+        let new = root.join("new");
+        fs::create_dir_all(&new).unwrap();
+        write(&new, "policy", b"the policy").unwrap();
+        write(&new, "manifest", b"the manifest").unwrap();
+        write(&new, "seal", b"the seal").unwrap();
+        new
+    }
+
+    /// Examines a folder for the bytes that `work_folder` writes.
+    fn examined(new: &Path) -> Result<(), String> {
+        examine(new, b"the policy", b"the manifest", b"the seal")
+    }
+
+    /// `examine` reads each of the three files. These tests are here and not in `tests/`: no
+    /// test with the real program can change the file `seal` at each run, because zerotrust
+    /// writes that file and examines it with no stop between.
+    #[test]
+    fn examine_finds_each_file_that_is_not_what_seal_wrote() {
+        let new = work_folder("each_file");
+        assert_eq!(examined(&new), Ok(()));
+        for name in ["policy", "manifest", "seal"] {
+            let path = new.join(name);
+            let bytes = fs::read(&path).unwrap();
+            let start = format!(
+                "zerotrust added no seal: `{}` {NOT_WRITTEN}",
+                path.display()
+            );
+            // One different byte, one byte more, one byte fewer, and no file.
+            let different = [&[bytes[0] ^ 1][..], &bytes[1..]].concat();
+            let longer = [&bytes[..], b"x"].concat();
+            let shorter = bytes[..bytes.len() - 1].to_vec();
+            for other in [Some(different), Some(longer), Some(shorter), None] {
+                fs::remove_file(&path).unwrap();
+                if let Some(other) = &other {
+                    fs::write(&path, other).unwrap();
+                }
+                let error = examined(&new).unwrap_err();
+                assert!(error.starts_with(&start), "{name}, {other:?}: {error}");
+                fs::write(&path, &bytes).unwrap();
+            }
+            // The file is back, and the folder is good again. Thus only that file made the
+            // difference above.
+            assert_eq!(examined(&new), Ok(()));
+        }
+        fs::remove_dir_all(new.parent().unwrap()).unwrap();
+    }
+
+    /// A link in the place of the work folder is not what `seal` wrote. A read that fails for
+    /// a different cause says which read failed, and it does not name a different program.
+    #[cfg(unix)]
+    #[test]
+    fn examine_refuses_a_link_and_says_which_read_failed() {
+        let new = work_folder("link_and_read");
+        let link = new.with_file_name("link");
+        std::os::unix::fs::symlink(&new, &link).unwrap();
+        let start = format!(
+            "zerotrust added no seal: `{}` {NOT_WRITTEN}",
+            link.display()
+        );
+        let error = examined(&link).unwrap_err();
+        assert!(error.starts_with(&start), "{error}");
+        // A path below a file gives a read error that is not "absent".
+        let below = new.join("policy").join("new");
+        let start = format!(
+            "zerotrust added no seal: cannot read `{}`: ",
+            below.display()
+        );
+        let error = examined(&below).unwrap_err();
+        assert!(error.starts_with(&start), "{error}");
+        assert!(
+            error.ends_with("Repair the cause, and then run `zerotrust seal` again."),
+            "{error}"
+        );
+        assert!(!error.contains("different program"), "{error}");
+        fs::remove_dir_all(new.parent().unwrap()).unwrap();
+    }
 }

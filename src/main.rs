@@ -5,6 +5,7 @@ mod manifest;
 mod policy;
 mod seal;
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -202,7 +203,7 @@ fn sign(
     // The block comes from the bytes that the owner signs below, and it comes before
     // `ssh-keygen` runs: the passphrase is the approval. The first seal has no block.
     if let Some(sealed) = &newest {
-        show_differences(number, sealed, policy, &manifest)?;
+        show_differences(number, sealed, policy, paths, &manifest)?;
     }
     let (policy, manifest) = (policy.as_bytes(), manifest.as_bytes());
     let text = seal::text(number, policy, manifest, before.as_deref());
@@ -230,25 +231,32 @@ fn sign(
 }
 
 /// Shows the block of `seal`: each difference between the newest seal and the new policy and
-/// manifest. As in `verify`, the policy is a difference if its bytes differ.
+/// manifest. As in `verify`, the policy is a difference if its bytes differ. `rules` are the
+/// paths of the new policy.
 /// No line starts with a path. Thus a file name cannot make a line that looks like a verdict.
 fn show_differences(
     number: u64,
     sealed: &(Vec<u8>, Vec<u8>),
     policy: &str,
+    rules: &[String],
     manifest: &str,
 ) -> Result<(), String> {
     let (sealed_policy, sealed) = sealed;
     let before = number - 1;
     let fix = "Get the anchor back from a copy, or make a new anchor.";
-    let cannot = |what: &str| {
+    let cannot = |name: &str, what: &str| {
         format!(
-            "zerotrust added no seal: the manifest of seal {before} is not {what}. zerotrust cannot show the differences. {fix}"
+            "zerotrust added no seal: the {name} of seal {before} is not {what}. zerotrust cannot show the differences. {fix}"
         )
     };
-    let sealed = std::str::from_utf8(sealed).map_err(|_| cannot("UTF-8 text"))?;
+    let sealed = std::str::from_utf8(sealed).map_err(|_| cannot("manifest", "UTF-8 text"))?;
     let differences = manifest::differences(sealed, manifest)
-        .map_err(|_| cannot("in the form that this program writes"))?;
+        .map_err(|_| cannot("manifest", "in the form that this program writes"))?;
+    // The rules of the sealed policy. If zerotrust cannot read them, it cannot show which
+    // rules change, and the owner does not sign what zerotrust did not show.
+    let text = std::str::from_utf8(sealed_policy).map_err(|_| cannot("policy", "UTF-8 text"))?;
+    let sealed_rules =
+        policy::parse(text).map_err(|_| cannot("policy", "in the form that this program reads"))?;
     let policy_changed = sealed_policy != policy.as_bytes();
     let count = differences.len() + usize::from(policy_changed);
     // With no difference, the owner can sign also. The line says what such a seal has.
@@ -263,11 +271,33 @@ fn show_differences(
         "From seal {before} to the new seal {number}: {what}"
     ));
     if policy_changed {
-        line(&format!("~ {}: the policy changed", policy::FILE));
+        let name = policy::FILE;
+        line(&format!("~ {name}: the policy changed"));
+        // A set answers in one step. Thus the time does not grow with the square of the
+        // number of rules.
+        let was: HashSet<&String> = sealed_rules.iter().collect();
+        let is: HashSet<&String> = rules.iter().collect();
+        // A rule that goes away is the most important change: it comes first.
+        for (what, from, other) in [("removes", &sealed_rules[..], &is), ("adds", rules, &was)] {
+            for rule in from.iter().filter(|rule| !other.contains(rule)) {
+                line(&format!(
+                    "~ {name}: the policy {what} the rule {rule}: immutable"
+                ));
+            }
+        }
     }
     for (path, sign, detail) in differences {
+        // A file can go out of the manifest because its rule went away, and it can come into
+        // the manifest because of a new rule. The line says that. It does not say if the
+        // file is on the disk: zerotrust does not examine that here.
         match sign {
             '~' => line(&format!("~ {path}: {detail}")),
+            '-' if !policy::protects(rules, path) => {
+                line(&format!("- {path}: no rule protects it now"))
+            }
+            '+' if !policy::protects(&sealed_rules, path) => {
+                line(&format!("+ {path}: a new rule protects it"))
+            }
             _ => line(&format!("{sign} {path}")),
         }
     }
@@ -351,15 +381,20 @@ fn verify(
         ));
         return Ok(ExitCode::from(FAIL));
     };
-    let as_text = |bytes: Vec<u8>, name: &str, fix: &str| {
+    // `seal` must read the sealed policy and the sealed manifest to show the differences.
+    // Thus a new seal is not possible after one that this program cannot read.
+    let fix = "Get the anchor back from a copy, or make a new anchor.";
+    let as_text = |bytes: Vec<u8>, name: &str| {
         String::from_utf8(bytes)
             .map_err(|_| format!("the {name} of seal {number} is not UTF-8 text. {fix}"))
     };
-    // `seal` only compares the bytes of the sealed policy, but it must read the sealed
-    // manifest. Thus a new seal is not possible after a manifest that is not text.
-    let policy = as_text(policy, "policy", "Make a new seal.")?;
-    let fix = "Get the anchor back from a copy, or make a new anchor.";
-    let manifest = as_text(manifest, "manifest", fix)?;
+    let policy = as_text(policy, "policy")?;
+    let manifest = as_text(manifest, "manifest")?;
+    // This comes before the first line of output: the line is about the seal, not about
+    // the policy file of the project.
+    let rules = policy::parse(&policy).map_err(|_| {
+        format!("the policy of seal {number} is not in the form that this program reads. {fix}")
+    })?;
     // An agent can write the policy of the project. Thus `verify` only compares its bytes. The
     // sealed policy decides which files `verify` examines.
     let name = policy::FILE;
@@ -372,7 +407,7 @@ fn verify(
     if let Some(what) = difference {
         line(&format!("FAIL {name}: {what}"));
     }
-    let now = manifest::build(&policy::parse(&policy)?, false)?;
+    let now = manifest::build(&rules, false)?;
     for (path, sign, detail) in manifest::differences(&manifest, &now)? {
         let what = match sign {
             '+' => "new file".to_string(),

@@ -2750,3 +2750,105 @@ fn seal_adds_no_seal_if_the_work_folder_changed_while_ssh_keygen_ran() {
         assert_eq!(verify(&project, &anchor), pass(2), "{case}");
     }
 }
+
+/// A changed policy shows each rule that it removes and each rule that it adds, after the
+/// line of the policy. The rules that go away come first. The policy stays one difference.
+/// The line of a file says if the file lost its rule, or if a new rule protects it. A file of
+/// a rule that stays has the line of today.
+#[test]
+fn seal_shows_each_rule_that_a_changed_policy_removes_or_adds() {
+    let (project, anchor) = iris_project("seal_block_rules");
+    let write = |name: &str, text: &str| fs::write(project.join(name), text).unwrap();
+    for folder in ["eval", "old"] {
+        fs::create_dir(project.join(folder)).unwrap();
+    }
+    for file in [
+        "data/gone.csv",
+        "eval/run.py",
+        "old/a.csv",
+        "notes.txt",
+        "new.txt",
+    ] {
+        write(file, file);
+    }
+    let rules = |names: &[&str]| -> String {
+        let rule = |name: &&str| format!("  {name}: immutable\n");
+        format!(
+            "{IRIS_POLICY}{}",
+            names.iter().map(rule).collect::<String>()
+        )
+    };
+    write("zerotrust.yaml", &rules(&["notes.txt", "old/"]));
+    assert_eq!(seal(&project, &anchor).0, 0);
+    // The rule for `data/` stays. Two rules go away, and two rules are new. Below the rule
+    // that stays, one file goes away and one file is new.
+    write("zerotrust.yaml", &rules(&["eval/", "new.txt"]));
+    fs::remove_file(project.join("data/gone.csv")).unwrap();
+    write("data/more.csv", "more");
+    let fingerprint = real_fingerprint(&owner_key(&anchor).with_extension("pub"));
+    let expected = format!(
+        "From seal 1 to the new seal 2: 7 differences\n\
+        ~ zerotrust.yaml: the policy changed\n\
+        ~ zerotrust.yaml: the policy removes the rule notes.txt: immutable\n\
+        ~ zerotrust.yaml: the policy removes the rule old/: immutable\n\
+        ~ zerotrust.yaml: the policy adds the rule eval/: immutable\n\
+        ~ zerotrust.yaml: the policy adds the rule new.txt: immutable\n\
+        - data/gone.csv\n\
+        + data/more.csv\n\
+        + eval/run.py: a new rule protects it\n\
+        + new.txt: a new rule protects it\n\
+        - notes.txt: no rule protects it now\n\
+        - old/a.csv: no rule protects it now\n\
+        {}\
+        seal 2 is in the anchor. Protected files: 4. Key: {fingerprint}\n",
+        approve_line(2)
+    );
+    assert_eq!(seal(&project, &anchor), (0, expected));
+    // `verify` does not change: one line for the policy, and the files agree with seal 2.
+    write("zerotrust.yaml", &rules(&["eval/"]));
+    let lines = "FAIL zerotrust.yaml: the policy changed\n".to_string();
+    assert_eq!(verify(&project, &anchor), (1, lines));
+}
+
+/// The owner signed a policy that this program cannot read. `seal` cannot show which rules
+/// change. Thus it adds no seal: the owner does not sign what zerotrust did not show.
+#[test]
+fn seal_adds_nothing_when_it_cannot_read_the_rules_of_the_sealed_policy() {
+    let cases = [
+        // An unknown key: UTF-8 text that is not a policy of this program.
+        (
+            "form",
+            format!("{IRIS_POLICY}more: 1\n").into_bytes(),
+            "not in the form",
+        ),
+        ("utf8", vec![0xff, 0xfe], "not UTF-8 text"),
+    ];
+    for (name, policy, cause) in cases {
+        let (project, anchor) = sealed_iris_project(&format!("seal_cannot_read_rules_{name}"));
+        fs::write(anchor.join("seals/1/policy"), policy).unwrap();
+        // The signature is for this policy. If not, `seal` stops at the signature.
+        sign_by_hand(&anchor, 1, &owner_key(&anchor), NAMESPACE);
+        let (status, output) = seal(&project, &anchor);
+        assert_eq!(status, 2, "{name}: {output}");
+        let start = "ERROR zerotrust added no seal: the policy of seal 1 is ";
+        assert!(
+            output.starts_with(start) && output.contains(cause),
+            "{name}: {output}"
+        );
+        assert_eq!(output.lines().count(), 1, "{name}: {output}");
+        assert!(
+            !anchor.join("seals/2").exists() && !anchor.join("new").exists(),
+            "{name}"
+        );
+        // `verify` gives ERROR also, for the same cause. Its line does not say to make a new
+        // seal: `seal` stops.
+        let (status, output) = verify(&project, &anchor);
+        assert_eq!(status, 2, "{name}: {output}");
+        let start = "ERROR the policy of seal 1 is ";
+        let fix = "Get the anchor back from a copy, or make a new anchor.\n";
+        assert!(
+            output.starts_with(start) && output.contains(cause) && output.ends_with(fix),
+            "{name}: {output}"
+        );
+    }
+}

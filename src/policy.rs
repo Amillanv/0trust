@@ -75,6 +75,13 @@ pub fn parse(text: &str) -> Result<Vec<String>, String> {
     Ok(paths)
 }
 
+/// Says if one of these paths of a policy protects a file: the path is the file, or the path
+/// is a folder that has the file.
+pub fn protects(paths: &[String], file: &str) -> bool {
+    let has = |path: &String| path == file || (path.ends_with('/') && file.starts_with(&**path));
+    paths.iter().any(has)
+}
+
 /// Says why a path is not permitted, or gives `None`.
 fn path_problem(path: &str, paths: &[String]) -> Option<String> {
     let is_inside = |folder: &str, other: &str| folder.ends_with('/') && other.starts_with(folder);

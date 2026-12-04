@@ -369,11 +369,12 @@ fn verify(
     expected: Option<&str>,
     lowest: Option<&str>,
 ) -> Result<ExitCode, String> {
-    // The number has the form that zerotrust writes: digits only, with no zero at the start.
+    // The number of a seal, as zerotrust writes it: 1 or higher, digits only, with no zero at
+    // the start.
     let lowest = lowest.map(|text| {
         let number = text.parse::<u64>().ok();
-        let number = number.filter(|number| number.to_string() == text);
-        number.ok_or("`--seal-at-least` needs a number, for example `--seal-at-least 13`.")
+        let number = number.filter(|number| *number > 0 && number.to_string() == text);
+        number.ok_or("`--seal-at-least` needs a number of a seal, 1 or higher, for example `--seal-at-least 13`.")
     });
     let lowest = lowest.transpose()?;
     if key_file.is_some() && expected.is_some() {

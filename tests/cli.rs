@@ -3228,6 +3228,9 @@ fn verify_with_the_lowest_expected_number_finds_an_old_copy_of_the_anchor() {
     assert_eq!(verify_with(&old, "2"), fail(2, 1));
     // `verify` stops at that line. Here the data differ from seal 2 also: no line says so.
     assert_eq!(verify_with(&anchor, "3"), fail(3, 2));
+    // With a number that is not too low, `verify` compares the data as before.
+    let changed = (1, "FAIL data/iris.data: changed, block 1\n".to_string());
+    assert_eq!(verify_with(&anchor, "2"), changed);
     // The flag works together with the expected fingerprint.
     let old_text = old.to_str().unwrap();
     let both = |lowest: &'static str| {
@@ -3245,10 +3248,32 @@ fn verify_with_the_lowest_expected_number_finds_an_old_copy_of_the_anchor() {
     };
     assert_eq!(both("1"), pass(1));
     assert_eq!(both("2"), fail(2, 1));
-    // The value is a number as zerotrust writes it: digits only, and no zero at the start.
+    // A different fingerprint gives its FAIL line, also with a number that is not too low.
+    let second = make_key(&anchor.with_file_name("."), "second", "ed25519");
+    let second = real_fingerprint(&second.with_extension("pub"));
+    let flags = ["verify", "--anchor", old_text, "--fingerprint", &second];
+    let line =
+        format!("FAIL key of the anchor: expected the fingerprint {second}, found {fingerprint}\n");
+    let result = run(&project, &[&flags[..], &["--seal-at-least", "1"]].concat());
+    assert_eq!(result, (1, line));
+    // The flag works together with the key file.
+    let owner = owner_key(&anchor);
+    let with_key = |lowest: &'static str| {
+        let flags = ["verify", "--anchor", old_text, "--key"];
+        let flags = [&flags[..], &[owner.to_str().unwrap()]].concat();
+        run(
+            &project,
+            &[&flags[..], &["--seal-at-least", lowest]].concat(),
+        )
+    };
+    assert_eq!(with_key("1"), pass(1));
+    assert_eq!(with_key("2"), fail(2, 1));
+    // The value is the number of a seal as zerotrust writes it: digits only, and no zero at
+    // the start. The first seal has the number 1: zero is not the number of a seal.
     for value in [
         "",
         "x",
+        "0",
         "+2",
         "02",
         "-1",

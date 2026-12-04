@@ -1,0 +1,10 @@
+version: 1
+protected:
+  tests/: immutable
+  ci/: immutable
+  .github/: immutable
+  SPEC.md: immutable
+  CLAUDE.md: immutable
+  Cargo.toml: immutable
+  Cargo.lock: immutable
+  rust-toolchain.toml: immutable

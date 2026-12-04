@@ -2732,6 +2732,12 @@ fn seal_adds_no_seal_if_the_work_folder_changed_while_ssh_keygen_ran() {
         // zerotrust wrote no file through the link of the folder, and it did not change the
         // file behind the link `seal`.
         assert!(!anchor.join("new.real/seal").exists(), "{case}");
+        // `seal` deleted only the link. The folder behind it keeps its two files, with the
+        // bytes of seal 1: the new seal had no difference.
+        for name in ["policy", "manifest"].iter().filter(|_| case == "link") {
+            let behind = fs::read(anchor.join("new.real").join(name)).unwrap();
+            assert_eq!(behind, fs::read(anchor.join("seals/1").join(name)).unwrap());
+        }
         if case == "seal_link" {
             let victim = fs::read_to_string(anchor.join("new.victim")).unwrap();
             assert_eq!(victim, "victim\n");

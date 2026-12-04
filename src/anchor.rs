@@ -127,11 +127,19 @@ fn failed(what: &str, path: &Path, e: &std::io::Error) -> String {
     }
 }
 
+/// Gives the kind of a path of the work folder. It does not follow a link.
+fn kind(path: &Path) -> Result<fs::FileType, String> {
+    match fs::symlink_metadata(path) {
+        Ok(data) => Ok(data.file_type()),
+        Err(e) => Err(failed("read", path, &e)),
+    }
+}
+
 /// Writes one file into the work folder. The folder must be a folder and not a link, and the
 /// name must not be there. Thus zerotrust does not write through a link, and it does not
 /// change a file that a different program put there.
 pub fn write(new: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
-    if !matches!(is_folder(new), Ok(Some(true))) {
+    if !kind(new)?.is_dir() {
         return Err(changed(new));
     }
     let path = new.join(name);
@@ -155,10 +163,6 @@ pub fn write(new: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
 /// it. It does not show more: a program that can write the anchor can change a file after
 /// that read, or after `seal` ends. `verify` finds such a change.
 pub fn examine(new: &Path, policy: &[u8], manifest: &[u8], seal: &[u8]) -> Result<(), String> {
-    let kind = |path: &Path| match fs::symlink_metadata(path) {
-        Ok(data) => Ok(data.file_type()),
-        Err(e) => Err(failed("read", path, &e)),
-    };
     if !kind(new)?.is_dir() {
         return Err(changed(new));
     }
@@ -297,6 +301,8 @@ mod tests {
             "{error}"
         );
         assert!(!error.contains("different program"), "{error}");
+        // `write` examines the folder first. It says the same for the same failed read.
+        assert_eq!(write(&below, "seal", b"the seal"), Err(error));
         fs::remove_dir_all(new.parent().unwrap()).unwrap();
     }
 }

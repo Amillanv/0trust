@@ -64,15 +64,15 @@ zerotrust is not on crates.io or PyPI: the packages with that name there are fro
 | Linux, x86-64 | `zerotrust-0.1.0-alpha.1-x86_64-unknown-linux-musl.tar.gz` | Ubuntu 24.04 |
 | Linux, ARM64 | `zerotrust-0.1.0-alpha.1-aarch64-unknown-linux-musl.tar.gz` | Ubuntu 24.04 |
 
-A different system, for example Intel macOS or Windows, has no file and no test. The Linux programs are static: they need no library of the system. `verify` needs no other program. `seal` and `verify --key` need `/usr/bin/ssh-keygen`: we tested OpenSSH 9.6 and 10.2. To build from source, you need Rust 1.85: run `git clone --branch v0.1.0-alpha.1 https://github.com/Amillanv/zerotrust`, and then `cargo install --locked --path zerotrust`. If the shell does not find `zerotrust` after that, add `~/.cargo/bin` to the PATH. `cargo install --git` does not work here: `cargo` 1.85 cannot read the SHA-256 object format of git that this repository uses.
+A different system, for example Intel macOS or Windows, has no file and no test. The Linux programs are static: they need no library of the system. `verify` with no `--key` needs no other program. `seal` and `verify --key` need `/usr/bin/ssh-keygen`. We tested the OpenSSH of the systems in the table: on macOS 26, that is OpenSSH 10.2. To build from source, you need Rust 1.85: run `git clone --branch v0.1.0-alpha.1 https://github.com/Amillanv/zerotrust`, and then `cargo install --locked --path zerotrust`. If the shell does not find `zerotrust` after that, add `~/.cargo/bin` to the PATH. `cargo install --git` does not work here: `cargo` 1.85 cannot read the SHA-256 object format of git that this repository uses.
 
-To install a release file, download it and `SHA256SUMS`, and examine the two. The hash check finds a damaged download. The attestation shows that a workflow of this repository built the file. Then `tar -xzf "$file"` makes a folder with the program `zerotrust`: put the program into a folder of your PATH. This example is for macOS, and it needs `gh`, the GitHub CLI:
+To install a release file, download it and `SHA256SUMS`, and examine the two. The hash check finds a damaged download: it shows the line of your file in `SHA256SUMS`. The attestation shows that the workflow `release` of this repository built the file from the tag `v0.1.0-alpha.1`. If a command fails, the commands after it do not run, and the file stays packed. The last command makes a folder with the program `zerotrust`: put the program into a folder of your PATH. This example is for macOS, and it needs `gh`, the GitHub CLI:
 
-    release=https://github.com/Amillanv/zerotrust/releases/download/v0.1.0-alpha.1
     file=zerotrust-0.1.0-alpha.1-aarch64-apple-darwin.tar.gz
-    curl -fL -O "$release/$file" -O "$release/SHA256SUMS"
-    shasum -a 256 --ignore-missing -c SHA256SUMS
-    gh attestation verify "$file" --repo Amillanv/zerotrust
+    curl -fL --fail-early -O "https://github.com/Amillanv/zerotrust/releases/download/v0.1.0-alpha.1/{$file,SHA256SUMS}" &&
+      grep -Fx "$(shasum -a 256 "$file")" SHA256SUMS &&
+      gh attestation verify "$file" --repo Amillanv/zerotrust --signer-workflow Amillanv/zerotrust/.github/workflows/release.yml --source-ref refs/tags/v0.1.0-alpha.1 &&
+      tar -xzf "$file"
 
 ## Use
 

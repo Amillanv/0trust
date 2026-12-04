@@ -2660,3 +2660,65 @@ fn verify_with_the_key_file_needs_a_good_status_of_ssh_keygen() {
     let pass = (0, format!("PASS seal 1 {fingerprint}\n"));
     assert_eq!(verify_with_status("0"), pass);
 }
+
+/// `seal` examines the work folder on the disk before the new seal gets its number. Here a
+/// program changes that folder while `ssh-keygen` runs: the time of the passphrase. `seal`
+/// adds no seal, and the anchor is as before.
+#[cfg(unix)]
+#[test]
+fn seal_adds_no_seal_if_the_work_folder_changed_while_ssh_keygen_ran() {
+    use std::os::unix::fs::PermissionsExt;
+    let cases = [
+        ("manifest", "echo late >> \"$ZT_NEW/manifest\""),
+        ("policy", "echo late >> \"$ZT_NEW/policy\""),
+        // The work folder becomes a link to a folder that has the same files.
+        (
+            "link",
+            "mv \"$ZT_NEW\" \"$ZT_NEW.real\" && ln -s \"$ZT_NEW.real\" \"$ZT_NEW\"",
+        ),
+        // One file becomes a link to a file that has the same bytes.
+        (
+            "file_link",
+            "mv \"$ZT_NEW/manifest\" \"$ZT_NEW.copy\" && ln -s \"$ZT_NEW.copy\" \"$ZT_NEW/manifest\"",
+        ),
+    ];
+    for (case, change) in cases {
+        let (project, anchor) = sealed_iris_project(&format!("seal_work_folder_{case}"));
+        // This program makes the change, and then it runs the real `ssh-keygen`.
+        let tools = anchor.with_file_name("tools");
+        fs::create_dir(&tools).unwrap();
+        let script = format!("#!/bin/sh\n{change}\nPATH=/usr/bin:/bin exec ssh-keygen \"$@\"\n");
+        fs::write(tools.join("ssh-keygen"), script).unwrap();
+        fs::set_permissions(tools.join("ssh-keygen"), fs::Permissions::from_mode(0o755)).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
+        command.args(["seal", "--anchor", anchor.to_str().unwrap(), "--key"]);
+        command.arg(owner_key(&anchor)).current_dir(&project);
+        command.env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
+        command.env("ZT_NEW", anchor.join("new"));
+        let (status, output) = finish(command);
+        assert_eq!(status, 2, "{case}: {output}");
+        // The block comes first, and then one ERROR line.
+        let block = format!(
+            "From seal 1 to the new seal 2: no difference. Seal 2 has the same policy and the same files as seal 1.\n{}",
+            approve_line(2)
+        );
+        let error = output.strip_prefix(&block).unwrap_or_default();
+        assert!(
+            error.starts_with("ERROR zerotrust added no seal: the work folder")
+                && error.lines().count() == 1,
+            "{case}: {output}"
+        );
+        // The anchor has seal 1 only, and no work folder.
+        assert!(
+            fs::symlink_metadata(anchor.join("seals/2")).is_err(),
+            "{case}"
+        );
+        assert!(fs::symlink_metadata(anchor.join("new")).is_err(), "{case}");
+        // The verdict is the verdict of seal 1. The next `seal` adds seal 2.
+        let fingerprint = real_fingerprint(&owner_key(&anchor).with_extension("pub"));
+        let pass = |number: u64| (0, format!("PASS seal {number} {fingerprint}\n"));
+        assert_eq!(verify(&project, &anchor), pass(1), "{case}");
+        assert_eq!(seal(&project, &anchor).0, 0, "{case}");
+        assert_eq!(verify(&project, &anchor), pass(2), "{case}");
+    }
+}

@@ -171,7 +171,8 @@ fn seal(flag: Option<&str>, key_file: &str) -> Result<ExitCode, String> {
 }
 
 /// Makes the three files of the next seal in the work folder. It gives the folder its number
-/// only after the check of `seal`: the new seal is good for the key of the anchor.
+/// only after two checks: the new seal is good for the key of the anchor, and the files on
+/// the disk have the bytes of that seal.
 fn sign(
     anchor: &Path,
     new: &Path,
@@ -219,6 +220,17 @@ fn sign(
     }
     // The file `seal` gets the bytes that the check above examined.
     fs::write(new.join("seal"), &signature).map_err(fail)?;
+    // The check above examined the bytes in memory. The owner gave the passphrase after the
+    // first two files were on the disk. Thus the folder gets its number only if the disk has
+    // the same bytes.
+    let files = [
+        ("policy", policy),
+        ("manifest", manifest),
+        ("seal", &signature[..]),
+    ];
+    if !anchor::is_as_written(new, &files) {
+        return Err("zerotrust added no seal: the work folder `new` of the anchor changed while `seal` ran. A different program wrote into the anchor. Stop that program, and then run `zerotrust seal` again.".into());
+    }
     anchor::finish(anchor, new, number).map_err(fail)?;
     println!("seal {number} is in the anchor. Protected files: {count}. Key: {fingerprint}");
     Ok(ExitCode::SUCCESS)

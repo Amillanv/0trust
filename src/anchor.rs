@@ -105,6 +105,19 @@ pub fn begin(anchor: &Path) -> Result<PathBuf, String> {
     Ok(new)
 }
 
+/// Says if the work folder is as `seal` wrote it: a folder, with each of these files and its
+/// bytes. `seal` waits for the passphrase after it writes the first files. A program that can
+/// write the anchor can change the folder in that time.
+pub fn is_as_written(new: &Path, files: &[(&str, &[u8])]) -> bool {
+    // `is_folder` gives an error for a link. `seal` wrote no link.
+    matches!(is_folder(new), Ok(Some(true)))
+        && files.iter().all(|(name, bytes)| {
+            let path = new.join(name);
+            matches!(is_folder(&path), Ok(Some(false)))
+                && fs::read(&path).is_ok_and(|read| read == *bytes)
+        })
+}
+
 /// Gives the work folder its number in one step. Thus a folder with a number is always
 /// complete. It never changes a seal that is there.
 pub fn finish(anchor: &Path, new: &Path, number: u64) -> std::io::Result<()> {

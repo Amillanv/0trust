@@ -79,6 +79,15 @@ pub fn fingerprint(blob: &[u8]) -> String {
     format!("SHA256:{}", encode(&Sha256::digest(blob)))
 }
 
+/// Says if a text has the form of the fingerprint that `fingerprint` gives: `SHA256:`, and
+/// then the 43 signs of base64 for 32 bytes, with no padding.
+pub fn is_fingerprint(text: &str) -> bool {
+    let body = text
+        .strip_prefix("SHA256:")
+        .filter(|body| !body.contains('='));
+    body.and_then(decode).is_some_and(|bytes| bytes.len() == 32)
+}
+
 /// Gives the SHA-256 of bytes as 64 hex characters.
 pub fn sha256(bytes: &[u8]) -> String {
     let mut hex = String::new();
@@ -142,11 +151,48 @@ pub fn sign(text: &str, key_file: &str) -> Result<Vec<u8>, String> {
     let input = child.stdin.take();
     let given = input.map(|mut input| input.write_all(text.as_bytes()));
     let output = child.wait_with_output().map_err(cannot)?;
-    if !output.status.success() || !matches!(given, Some(Ok(()))) {
+    signature(output.status.success(), given, output.stdout)
+}
+
+/// Says what one run of `ssh-keygen` gave: the output, or the cause of no signature. It gets
+/// the status of `ssh-keygen`, the result of the write of the text, and the output.
+fn signature(
+    good_status: bool,
+    given: Option<std::io::Result<()>>,
+    output: Vec<u8>,
+) -> Result<Vec<u8>, String> {
+    if !good_status {
         let fix = "Read its message, and give the key of the owner with `--key`.";
         return Err(format!("`ssh-keygen` did not sign. {fix}"));
     }
-    Ok(output.stdout)
+    // A program that ends before it reads the text gives a write error. The real `ssh-keygen`
+    // then ends with a bad status, and the lines above say so. A program with a good status
+    // that did not read the text did not sign it. The status comes first: thus this result
+    // and the check of the signature both say that zerotrust added no seal.
+    if !matches!(given, Some(Ok(()))) {
+        return Err("zerotrust added no seal: `ssh-keygen` ended with a good status, but it did not read the text of the seal. Examine the `ssh-keygen` of the PATH.".into());
+    }
+    Ok(output)
+}
+
+/// Gives the blob of the public key of a private key file. `ssh-keygen` reads the file and
+/// asks for the passphrase. zerotrust does not read it. Thus the passphrase of the owner
+/// shows which key is the key of the owner, and no file keeps an expected value.
+pub fn public_key(key_file: &str) -> Result<Vec<u8>, String> {
+    let mut command = Command::new(program()?);
+    command.args(["-y", "-f", key_file]);
+    // The messages of `ssh-keygen` go to the standard error. Its standard output is the
+    // public key: zerotrust reads it and does not show it.
+    command.stdin(Stdio::inherit()).stderr(Stdio::inherit());
+    command.env_remove("SSH_AUTH_SOCK");
+    let output = command.output();
+    let output = output.map_err(|e| format!("cannot run `ssh-keygen`: {e}. Install OpenSSH."))?;
+    // Only the type and the key are read. The comment after them can have each byte.
+    let text = String::from_utf8_lossy(&output.stdout);
+    let blob = key(&text).filter(|_| output.status.success());
+    blob.ok_or_else(|| {
+        format!("`ssh-keygen` did not give the public key of `{key_file}`. Read its message, and give your private Ed25519 key file with `--key`.")
+    })
 }
 
 /// Adds bytes as one string of SSH: the length in 4 bytes, and then the bytes.
@@ -194,4 +240,34 @@ fn bytes_of(seal: &[u8]) -> Option<Vec<u8>> {
         .chunks(70)
         .flat_map(|line| [line, b"\n"].concat());
     (lines.map(char::from).collect::<String>() == body).then_some(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::signature;
+    use std::io::{Error, ErrorKind};
+
+    /// A failed write is never a signature, also when `ssh-keygen` ends with a good status.
+    /// This test is here and not in `tests/`: no test with a real program can make the write
+    /// fail at each run, because that depends on which program is faster.
+    #[test]
+    fn a_failed_write_with_a_good_status_is_not_a_signature() {
+        let failed = || Some(Err(Error::from(ErrorKind::BrokenPipe)));
+        let (bytes, none) = (
+            b"bytes".to_vec(),
+            "zerotrust added no seal: `ssh-keygen` ended",
+        );
+        let error = signature(true, failed(), bytes.clone()).unwrap_err();
+        assert!(error.starts_with(none), "{error}");
+        // No input to write to is the same.
+        let error = signature(true, None, bytes.clone()).unwrap_err();
+        assert!(error.starts_with(none), "{error}");
+        // A bad status comes first, with a failed write and with a good write.
+        for given in [failed(), Some(Ok(()))] {
+            let error = signature(false, given, bytes.clone()).unwrap_err();
+            assert!(error.starts_with("`ssh-keygen` did not sign"), "{error}");
+        }
+        // Only a good status with a good write gives the output.
+        assert_eq!(signature(true, Some(Ok(())), bytes.clone()), Ok(bytes));
+    }
 }

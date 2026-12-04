@@ -62,27 +62,32 @@ fn command() -> Result<ExitCode, String> {
             println!("zerotrust {}", env!("CARGO_PKG_VERSION"));
             Ok(ExitCode::SUCCESS)
         }
-        ("init", Some((None, None))) => init(),
-        ("init", Some((anchor, Some(key)))) => init_key(anchor, key),
-        ("seal", Some((anchor, Some(key)))) => seal(anchor, key),
-        ("seal", Some((_, None))) => Err("`seal` needs `--key <key file>`: the owner signs each seal.".into()),
-        ("verify", Some((anchor, None))) => verify(anchor),
-        _ => Err("Use: zerotrust <init | seal | verify | --version> [--anchor <folder>] [--key <file>]. See SPEC.md.".into()),
+        ("init", Some((None, None, None))) => init(),
+        ("init", Some((anchor, Some(key), None))) => init_key(anchor, key),
+        ("seal", Some((anchor, Some(key), None))) => seal(anchor, key),
+        ("seal", Some((_, None, None))) => Err("`seal` needs `--key <key file>`: the owner signs each seal.".into()),
+        ("verify", Some((anchor, key, fingerprint))) => verify(anchor, key, fingerprint),
+        _ => Err("Use: zerotrust <init | seal | verify | --version> [--anchor <folder>] [--key <file>] [--fingerprint <fingerprint>]. See SPEC.md.".into()),
     }
 }
 
-/// Reads the flags after the command: `--anchor <folder>` and `--key <file>`, each one time
-/// at the most, in each order. Gives `None` for each other argument.
-fn flags<'a>(args: &[&'a str]) -> Option<(Option<&'a str>, Option<&'a str>)> {
-    let (mut anchor, mut key) = (None, None);
+/// The values of the flags `--anchor`, `--key`, and `--fingerprint`, in this order.
+type Flags<'a> = (Option<&'a str>, Option<&'a str>, Option<&'a str>);
+
+/// Reads the flags after the command: `--anchor <folder>`, `--key <file>`, and
+/// `--fingerprint <fingerprint>`, each one time at the most, in each order. Gives `None` for
+/// each other argument.
+fn flags<'a>(args: &[&'a str]) -> Option<Flags<'a>> {
+    let (mut anchor, mut key, mut fingerprint) = (None, None, None);
     for pair in args.chunks(2) {
         match pair {
             ["--anchor", value] if anchor.is_none() => anchor = Some(*value),
             ["--key", value] if key.is_none() => key = Some(*value),
+            ["--fingerprint", value] if fingerprint.is_none() => fingerprint = Some(*value),
             _ => return None,
         }
     }
-    Some((anchor, key))
+    Some((anchor, key, fingerprint))
 }
 
 /// Writes a new file. It does not replace a file that is there. Then it does the check of
@@ -295,15 +300,44 @@ fn read_seal(anchor: &Path, number: u64, key: &[u8]) -> Result<Sealed, String> {
 }
 
 /// Examines the newest seal of the anchor, and then compares the project with it. Prints one
-/// line for each difference, or the one line of the good verdict.
-fn verify(flag: Option<&str>) -> Result<ExitCode, String> {
+/// line for each difference, or the one line of the good verdict. With an expected fingerprint,
+/// it first examines that the key of the anchor is the key that the owner expects. The owner
+/// gives the expected fingerprint as a value, or with the key file (SPEC.md, decision 8).
+fn verify(
+    flag: Option<&str>,
+    key_file: Option<&str>,
+    expected: Option<&str>,
+) -> Result<ExitCode, String> {
+    if key_file.is_some() && expected.is_some() {
+        return Err("give `verify` the flag `--key` or the flag `--fingerprint`, not the two. Each one gives the expected fingerprint.".into());
+    }
+    // The form comes first. The message does not show the value: it is not a fingerprint.
+    if expected.is_some_and(|value| !seal::is_fingerprint(value)) {
+        return Err("`--fingerprint` needs a fingerprint: `SHA256:` and 43 characters. `ssh-keygen -l -f <public key>` shows the fingerprint of your key.".into());
+    }
     let anchor = anchor::find(flag)?;
     let number = anchor::newest(&anchor)?;
     if number == 0 {
         return Err("the anchor has no seal. Run `zerotrust seal` first.".into());
     }
     let key = anchor_key(&anchor)?;
-    // The signature comes first. If it is not good, the policy and the manifest of the seal
+    // The expected fingerprint comes before the seal. If the key of the anchor is not the key
+    // that the owner expects, no seal of this anchor is from the owner: zerotrust does not
+    // compare the data with one.
+    let found = seal::fingerprint(&key);
+    // With the key file, the question for the passphrase comes here: after the anchor is
+    // known to have a key and a seal, and before the seal and the data.
+    let expected = match key_file {
+        Some(file) => Some(seal::fingerprint(&seal::public_key(file)?)),
+        None => expected.map(str::to_string),
+    };
+    if let Some(expected) = expected.filter(|expected| *expected != found) {
+        line(&format!(
+            "FAIL key of the anchor: expected the fingerprint {expected}, found {found}"
+        ));
+        return Ok(ExitCode::from(FAIL));
+    }
+    // The signature comes next. If it is not good, the policy and the manifest of the seal
     // are not from the owner: zerotrust does not read them as text, and it does not compare
     // the data with them.
     let Some((policy, manifest)) = read_seal(&anchor, number, &key)? else {
@@ -346,6 +380,6 @@ fn verify(flag: Option<&str>) -> Result<ExitCode, String> {
     if failed {
         return Ok(ExitCode::from(FAIL));
     }
-    line(&format!("PASS seal {number} {}", seal::fingerprint(&key)));
+    line(&format!("PASS seal {number} {found}"));
     Ok(ExitCode::SUCCESS)
 }

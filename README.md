@@ -12,21 +12,10 @@ zerotrust is an attempt to build a framework that separates those responsibiliti
 
 The agent is free to change the research code and to try ideas. It must not control the evidence that judges its work.
 
-## Status
-
-Stage 1 is built. `init`, `seal`, and `verify` work: the owner signs a seal, and `verify` gives
-`PASS`, `FAIL`, or `ERROR`. The only rule is `immutable`. The code is new. Only the owner and AI
-reviews examined it.
-
-| Stage | What it adds |
-|---|---|
-| 1, built | `init`, `seal`, and `verify` for files that must not change. |
-| 2, in work | The owner gives `verify` the expected fingerprint and number. `seal` shows what changed. A `FAIL` line names the blocks that changed. |
-| 3 | `run` and `audit`. Each result has a signed receipt. |
-
-[SPEC.md](SPEC.md) is the law. It gives the purpose, the principles, all the stages, and the limits.
-
 ## What zerotrust does today
+
+[SPEC.md](SPEC.md) is the law. It gives the purpose, the principles, the stages, and the limits.
+The code is new. Only the owner and AI reviews examined it.
 
 The owner names the protected files in a policy. `seal` makes the hashes of those files, and the
 owner signs them and the policy. The result is a seal. It goes into the anchor: a folder outside
@@ -47,7 +36,7 @@ zerotrust does not do these things today:
 
 - It does not link a result to the run that made it. That is Stage 3.
 - It does not find a change that an agent takes back before `verify` reads the file.
-- It does not find an old copy of the anchor. Compare the number and the fingerprint in the `PASS` line.
+- It does not find an old copy of the anchor together with the old data. An example is a deleted newest seal, with the data of the seal before it. Compare the number in the `PASS` line.
 - It does not protect the anchor or the key. On the computer of the owner, an agent can often
   write the anchor and read the key file.
 - It does not know each way for `ssh-keygen` to sign with no passphrase. `seal` stops one way: it hides the variable `SSH_AUTH_SOCK` of an `ssh-agent`. We tested no other way.
@@ -64,8 +53,6 @@ speeds of `verify` on an Apple M3 Pro with 12 processors, with the files in the 
 | HIGGS: one file of 8.0 GB | 3.0 GB in a second |
 | 100000 generated files of 2 KB each | 20000 files in a second |
 
-On ARM, the hashes do not use the SHA-256 hardware of the processor yet.
-
 ## Install
 
 zerotrust is not on crates.io and not on PyPI. The packages with that name there are different
@@ -81,8 +68,6 @@ not work for this repository. The repository uses the SHA-256 object format of g
 
 To build and not install, run `cargo build --release` in the clone. The program is
 `target/release/zerotrust`.
-
-The package, the repository, and the command have one name: `zerotrust`.
 
 ## Use
 
@@ -121,7 +106,21 @@ An agent must not be able to write the anchor or to read the signing key.
 - Give the signing key a passphrase, and do not put the key into an `ssh-agent`. With no passphrase, or with a program that gives the passphrase, `seal` signs with no question: you get no moment to stop.
 - The variable `ZEROTRUST_ANCHOR` can give the anchor in place of `--anchor`.
 - A program that reads the verdict uses the status, not the text.
-- `seal` runs the first `ssh-keygen` of the PATH. It does not run one that is in the project.
+- `seal` and `verify --key` run the first `ssh-keygen` of the PATH. They do not run one that is in the project. A false `ssh-keygen` in a different folder of the PATH gets your passphrase, and zerotrust cannot find that.
+
+## Three ways to run `verify`
+
+`verify` can also examine that the key of the anchor is your key. Use no flag for a quick check. Use a flag before you trust a result.
+
+| | No flag | `--key <key file>` | `--fingerprint <fingerprint>` |
+|---|---|---|---|
+| Where | Each computer | Your computer | A second computer, for example GitHub |
+| What you give | Nothing | Your passphrase | The fingerprint of your key, at each run. You save it one time. |
+| A protected file changed | `FAIL` | `FAIL` | `FAIL` |
+| The anchor has a different key and its own seals | `PASS`, with a different fingerprint | `FAIL` | `FAIL` |
+| The newest seal was deleted, and the data of the seal before it is back | `PASS`, with a lower number | `PASS`, with a lower number | `PASS`, with a lower number |
+
+With `--key`, `ssh-keygen` asks for your passphrase and gives your public key: you keep no value in a file. A different key gives `FAIL key of the anchor: expected the fingerprint ..., found ...`, and `verify` does not compare the data.
 
 ## Example
 

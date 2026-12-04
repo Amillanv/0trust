@@ -313,7 +313,7 @@ fn verify(
     }
     // The form comes first. The message does not show the value: it is not a fingerprint.
     if expected.is_some_and(|value| !seal::is_fingerprint(value)) {
-        return Err("`--fingerprint` needs a fingerprint: `SHA256:` and 43 characters. Copy it from a `PASS` line.".into());
+        return Err("`--fingerprint` needs a fingerprint: `SHA256:` and 43 characters. `ssh-keygen -l -f <public key>` shows the fingerprint of your key.".into());
     }
     let anchor = anchor::find(flag)?;
     let number = anchor::newest(&anchor)?;

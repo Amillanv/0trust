@@ -118,7 +118,7 @@ An agent must not be able to write the anchor or to read the signing key.
 | What you give | Nothing | Your passphrase | The fingerprint of your key, one time |
 | A protected file changed | `FAIL` | `FAIL` | `FAIL` |
 | The anchor has a different key and its own seals | `PASS`, with a different fingerprint | `FAIL` | `FAIL` |
-| A seal was deleted, and the old data is back | `PASS`, with a lower number | `PASS`, with a lower number | `PASS`, with a lower number |
+| The newest seal was deleted, and the data of the seal before it is back | `PASS`, with a lower number | `PASS`, with a lower number | `PASS`, with a lower number |
 
 With `--key`, `ssh-keygen` asks for your passphrase and gives your public key: you keep no value in a file. A different key gives `FAIL key of the anchor: expected the fingerprint ..., found ...`, and `verify` does not compare the data.
 

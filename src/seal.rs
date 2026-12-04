@@ -148,16 +148,19 @@ pub fn sign(text: &str, key_file: &str) -> Result<Vec<u8>, String> {
     let cannot = |e: std::io::Error| format!("cannot run `ssh-keygen`: {e}. Install OpenSSH.");
     let mut child = command.spawn().map_err(cannot)?;
     // The input closes after the text. Thus `ssh-keygen` knows that the text is complete.
-    // A program that ends before it reads the text gives a write error here. That error is
-    // not the result: the output of such a program is not a signature of the text, and the
-    // check of `seal` finds that. Thus the result does not depend on which program is faster.
-    if let Some(mut input) = child.stdin.take() {
-        let _ = input.write_all(text.as_bytes());
-    }
+    let input = child.stdin.take();
+    let given = input.map(|mut input| input.write_all(text.as_bytes()));
     let output = child.wait_with_output().map_err(cannot)?;
     if !output.status.success() {
         let fix = "Read its message, and give the key of the owner with `--key`.";
         return Err(format!("`ssh-keygen` did not sign. {fix}"));
+    }
+    // A program that ends before it reads the text gives a write error. The real `ssh-keygen`
+    // then ends with a bad status, and the lines above say so. A program with a good status
+    // that did not read the text did not sign it. The status comes first: thus this result
+    // and the check of the signature both say that zerotrust added no seal.
+    if !matches!(given, Some(Ok(()))) {
+        return Err("zerotrust added no seal: `ssh-keygen` ended with a good status, but it did not read the text of the seal. Examine the `ssh-keygen` of the PATH.".into());
     }
     Ok(output.stdout)
 }

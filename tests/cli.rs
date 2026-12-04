@@ -2308,6 +2308,11 @@ fn an_expected_fingerprint_in_a_wrong_form_gives_error() {
         );
         assert_eq!(output.lines().count(), 1, "{value:?}: {output}");
     }
+    // The line does not show a value that is not a fingerprint.
+    let value = "a-value-of-this-test-1234";
+    let (status, output) = verify_with_fingerprint(&project, &anchor, value);
+    assert_eq!(status, 2, "{output}");
+    assert!(!output.contains(value), "{output}");
 }
 
 /// `init` and `seal` do not accept the expected fingerprint. `verify` accepts it one time.

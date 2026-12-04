@@ -56,6 +56,14 @@ fn run(dir: &Path, args: &[&str]) -> (i32, String) {
 
 /// As `run`, and the variable ZEROTRUST_ANCHOR has this value, or is not set.
 fn run_with_variable(dir: &Path, args: &[&str], anchor: Option<&Path>) -> (i32, String) {
+    // `ssh-keygen` asks for the passphrase of a key file. Thus `seal` and `verify` with a key
+    // file run at a false terminal, and the test types the passphrase of `make_key` there.
+    #[cfg(unix)]
+    if matches!(args.first(), Some(&"seal" | &"verify")) && args.contains(&"--key") {
+        let variable = anchor.map(|path| ("ZEROTRUST_ANCHOR", path));
+        let variables: Vec<(&str, &Path)> = variable.into_iter().collect();
+        return run_at_terminal_with(dir, args, passphrase(), &variables, &|| ());
+    }
     let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
     command.args(args).current_dir(dir);
     match anchor {
@@ -137,10 +145,23 @@ fn sign_by_hand(anchor: &Path, number: u64, key: &Path, namespace: &str) {
     let folder = anchor.join(format!("seals/{number}"));
     let file = text_by_hand(anchor, number);
     let _ = fs::remove_file(file.with_extension("sig"));
+    // This `ssh-keygen` is the work of the test, not of zerotrust. A small program gives it
+    // the passphrase from a variable: no file has the passphrase.
+    let ask = anchor.with_file_name("ask-by-hand");
+    fs::write(&ask, "#!/bin/sh\nprintf '%s\\n' \"$ZT_PASSPHRASE\"\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&ask, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let signed = Command::new(SSH_KEYGEN)
         .args(["-Y", "sign", "-n", namespace, "-f"])
         .arg(key)
         .arg(&file)
+        .env("SSH_ASKPASS", &ask)
+        .env("SSH_ASKPASS_REQUIRE", "force")
+        .env("ZT_PASSPHRASE", passphrase())
+        .stdin(Stdio::null())
         .output()
         .unwrap();
     assert!(signed.status.success(), "{signed:?}");
@@ -1081,12 +1102,21 @@ fn a_control_character_does_not_start_a_new_line_of_output() {
     assert_eq!(output.matches(char::is_control).count(), 1, "{output:?}");
 }
 
-/// Makes a throwaway key with no passphrase, with the real `ssh-keygen`. Gives the path of
-/// the private key. The public key is in the file with `.pub` at the end.
+/// The passphrase of each key that `make_key` makes. It is new at each run of the tests, and
+/// no file has it. zerotrust refuses a key with no passphrase (SPEC.md, decision 9).
+fn passphrase() -> &'static str {
+    static PASSPHRASE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PASSPHRASE.get_or_init(new_passphrase)
+}
+
+/// Makes a throwaway key with the passphrase of this run, with the real `ssh-keygen`. Gives
+/// the path of the private key. The public key is in the file with `.pub` at the end.
 fn make_key(dir: &Path, name: &str, kind: &str) -> PathBuf {
     let path = dir.join(name);
+    // One round to open the key: the tests open a key many times.
     let made = Command::new(SSH_KEYGEN)
-        .args(["-q", "-t", kind, "-N", "", "-C", "owner@computer", "-f"])
+        .args(["-q", "-a", "1", "-t", kind, "-N", passphrase()])
+        .args(["-C", "owner@computer", "-f"])
         .arg(&path)
         .stdin(Stdio::null())
         .status()
@@ -1471,12 +1501,12 @@ fn a_false_ssh_keygen_cannot_make_a_seal_or_a_verdict_line() {
     fs::write(tools.join("ssh-keygen"), script).unwrap();
     fs::set_permissions(tools.join("ssh-keygen"), fs::Permissions::from_mode(0o755)).unwrap();
     let fingerprint = real_fingerprint(&owner_key(&anchor).with_extension("pub"));
+    let key = owner_key(&anchor);
     let seal_with_path = |path: String| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
-        command.args(["seal", "--anchor", anchor.to_str().unwrap(), "--key"]);
-        command.arg(owner_key(&anchor)).current_dir(&project);
-        command.env("PATH", path);
-        finish(command)
+        let flags = ["seal", "--anchor", anchor.to_str().unwrap(), "--key"];
+        let flags = [&flags[..], &[key.to_str().unwrap()]].concat();
+        let variables = [("PATH", Path::new(&path))];
+        run_at_terminal_with(&project, &flags, passphrase(), &variables, &|| ())
     };
     let line = |number: u64| {
         format!("seal {number} is in the anchor. Protected files: 1. Key: {fingerprint}\n")
@@ -1549,11 +1579,13 @@ fn seal_does_not_run_an_ssh_keygen_that_is_in_the_project() {
     ];
     let fingerprint = real_fingerprint(&owner_key(&anchor).with_extension("pub"));
     for (number, first) in (1..).zip(paths) {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
-        command.args(["seal", "--anchor", anchor.to_str().unwrap(), "--key"]);
-        command.arg(owner_key(&anchor)).current_dir(&project);
-        command.env("PATH", format!("{first}:/usr/bin:/bin"));
-        let (status, output) = finish(command);
+        let key = owner_key(&anchor);
+        let flags = ["seal", "--anchor", anchor.to_str().unwrap(), "--key"];
+        let flags = [&flags[..], &[key.to_str().unwrap()]].concat();
+        let path = format!("{first}:/usr/bin:/bin");
+        let variables = [("PATH", Path::new(&path))];
+        let (status, output) =
+            run_at_terminal_with(&project, &flags, passphrase(), &variables, &|| ());
         // The program in the project did not run. The real program made the seal.
         assert_eq!(status, 0, "{first}: {output}");
         assert!(!tools.join("ran").exists(), "{first}");
@@ -1905,7 +1937,6 @@ fn seal_shows_each_difference_from_the_newest_seal_before_the_line_of_the_new_se
 #[test]
 fn seal_shows_the_differences_before_ssh_keygen_runs() {
     let (project, anchor, block) = project_with_three_differences("seal_block_no_signature");
-    lock_owner_key(&anchor);
     let key = owner_key(&anchor);
     let flags = ["seal", "--anchor", anchor.to_str().unwrap(), "--key"];
     let flags = [&flags[..], &[key.to_str().unwrap()]].concat();
@@ -2032,7 +2063,7 @@ fn seal_signs_the_manifest_that_it_compared_and_not_a_later_change() {
     use std::io::Write;
     let (project, anchor) = sealed_iris_project("seal_one_manifest");
     fs::copy("tests/data/bezdekIris.data", project.join("data/iris.data")).unwrap();
-    let passphrase = lock_owner_key(&anchor);
+    let passphrase = passphrase();
     let key = owner_key(&anchor);
     // At the question, the test changes a file and adds a file.
     let at_question = || {
@@ -2054,7 +2085,7 @@ fn seal_signs_the_manifest_that_it_compared_and_not_a_later_change() {
         seal 2 is in the anchor. Protected files: 1. Key: {fingerprint}\n",
         approve_line(2)
     );
-    let result = run_at_terminal_with(&project, &flags, &passphrase, &[], &at_question);
+    let result = run_at_terminal_with(&project, &flags, passphrase, &[], &at_question);
     assert_eq!(result, (0, expected));
     // The change was made: it is on the disk.
     assert!(project.join("data/late.csv").is_file());
@@ -2081,7 +2112,7 @@ fn seal_signs_the_manifest_that_it_compared_and_not_a_later_change() {
 #[test]
 fn seal_gives_the_text_to_ssh_keygen_on_its_input_and_not_in_a_file() {
     let (project, anchor) = iris_project("seal_text_on_input");
-    let passphrase = lock_owner_key(&anchor);
+    let passphrase = passphrase();
     let key = owner_key(&anchor);
     let seen = std::cell::RefCell::new((Vec::new(), Vec::new()));
     let at_question = || {
@@ -2096,7 +2127,7 @@ fn seal_gives_the_text_to_ssh_keygen_on_its_input_and_not_in_a_file() {
     let flags = [&flags[..], &[key.to_str().unwrap()]].concat();
     let fingerprint = real_fingerprint(&key.with_extension("pub"));
     let line = format!("seal 1 is in the anchor. Protected files: 1. Key: {fingerprint}\n");
-    let result = run_at_terminal_with(&project, &flags, &passphrase, &[], &at_question);
+    let result = run_at_terminal_with(&project, &flags, passphrase, &[], &at_question);
     assert_eq!(result, (0, line));
     let (names, rows) = seen.into_inner();
     // The work folder has no file with the text and no file with a signature.
@@ -2351,7 +2382,6 @@ fn only_verify_accepts_the_expected_fingerprint_and_only_one_time() {
 
 /// Makes a passphrase for one run of one test. No file of the repository has it, and no file
 /// of the test has it.
-#[cfg(unix)]
 fn new_passphrase() -> String {
     let mut bytes = [0u8; 16];
     let mut random = fs::File::open("/dev/urandom").unwrap();
@@ -2389,21 +2419,6 @@ fn locked_key(folder: &Path, passphrase: &str) -> (PathBuf, PathBuf) {
 #[cfg(unix)]
 fn run_with_passphrase(project: &Path, args: &[&str], passphrase: &str) -> (i32, String) {
     run_at_terminal(project, args, passphrase)
-}
-
-/// Gives the key of the owner a passphrase, and gives that passphrase. Then `ssh-keygen` asks
-/// at each signature, and a test can do its work while `ssh-keygen` waits.
-#[cfg(unix)]
-fn lock_owner_key(anchor: &Path) -> String {
-    let passphrase = new_passphrase();
-    let changed = Command::new(SSH_KEYGEN)
-        .args(["-q", "-p", "-P", "", "-N", &passphrase, "-f"])
-        .arg(owner_key(anchor))
-        .stdin(Stdio::null())
-        .status()
-        .unwrap();
-    assert!(changed.success());
-    passphrase
 }
 
 /// Gives the process number and the command line of each `ssh-keygen` that runs with this key
@@ -2577,10 +2592,9 @@ fn verify_with_the_key_file_does_not_trust_the_output_of_ssh_keygen() {
         let script = "#!/bin/sh\n: > \"$(dirname \"$0\")/ran\"\necho 'PASS seal 1 SHA256:false'\n";
         fs::write(tools.join("ssh-keygen"), script).unwrap();
         fs::set_permissions(tools.join("ssh-keygen"), fs::Permissions::from_mode(0o755)).unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
-        command.args(&flags).current_dir(&project);
-        command.env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
-        let result = finish(command);
+        let path = format!("{}:/usr/bin:/bin", tools.display());
+        let variables = [("PATH", Path::new(&path))];
+        let result = run_at_terminal_with(&project, &flags, passphrase(), &variables, &|| ());
         assert!(!tools.join("ran").exists(), "{tools:?}");
         result
     };
@@ -2644,7 +2658,7 @@ fn verify_with_the_key_file_reads_a_key_that_has_a_comment_that_is_not_utf8_text
     let (project, anchor) = iris_project("key_comment");
     let key = anchor.with_file_name("comment");
     let made = Command::new(SSH_KEYGEN)
-        .args(["-q", "-t", "ed25519", "-N", "", "-C"])
+        .args(["-q", "-a", "1", "-t", "ed25519", "-N", passphrase(), "-C"])
         .arg(std::ffi::OsStr::from_bytes(b"caf\xe9 \xff"))
         .arg("-f")
         .arg(&key)
@@ -2725,13 +2739,13 @@ fn seal_adds_no_seal_if_the_work_folder_changed_while_ssh_keygen_ran() {
     ];
     for (case, change, named) in cases {
         let (project, anchor) = sealed_iris_project(&format!("seal_work_folder_{case}"));
-        let passphrase = lock_owner_key(&anchor);
+        let passphrase = passphrase();
         let key = owner_key(&anchor);
         let flags = ["seal", "--anchor", anchor.to_str().unwrap(), "--key"];
         let flags = [&flags[..], &[key.to_str().unwrap()]].concat();
         let at_question = || change(&anchor.join("new"));
         let (status, output) =
-            run_at_terminal_with(&project, &flags, &passphrase, &[], &at_question);
+            run_at_terminal_with(&project, &flags, passphrase, &[], &at_question);
         assert_eq!(status, 2, "{case}: {output}");
         // The block comes first, and then one ERROR line. The line names the path, and it
         // does not say that it knows the cause.
@@ -2767,11 +2781,7 @@ fn seal_adds_no_seal_if_the_work_folder_changed_while_ssh_keygen_ran() {
         let fingerprint = real_fingerprint(&key.with_extension("pub"));
         let pass = |number: u64| (0, format!("PASS seal {number} {fingerprint}\n"));
         assert_eq!(verify(&project, &anchor), pass(1), "{case}");
-        assert_eq!(
-            run_at_terminal(&project, &flags, &passphrase).0,
-            0,
-            "{case}"
-        );
+        assert_eq!(run_at_terminal(&project, &flags, passphrase).0, 0, "{case}");
         assert_eq!(verify(&project, &anchor), pass(2), "{case}");
     }
 }
@@ -3001,10 +3011,13 @@ fn terminal(
 ) -> (i32, String) {
     use std::io::Write;
     use std::sync::{Arc, Mutex};
-    let (out, status) = (
-        project.with_file_name("out"),
-        project.with_file_name("status"),
-    );
+    // Two files for this run only: tests run at the same time, and some share a folder.
+    static RUNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let files = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let name = format!("terminal-{}-{run}", std::process::id());
+    let out = files.join(format!("{name}-out"));
+    let status = files.join(format!("{name}-status"));
     let _ = (fs::remove_file(&out), fs::remove_file(&status));
     // One line for the shell. zerotrust writes its standard output into a file, and the shell
     // writes the status into a file. Thus the two have no text of the terminal in them.
@@ -3018,12 +3031,13 @@ fn terminal(
     };
     let line = format!("{}{to}; echo $? > {}", words.join(" "), quote(status_text));
     // The `script` of Linux and the `script` of macOS take their arguments in a different order.
-    let mut command = Command::new("script");
+    let mut command = Command::new("/usr/bin/script");
     match cfg!(target_os = "linux") {
         true => command.args(["-q", "-e", "-c", &line, "/dev/null"]),
         false => command.args(["-q", "/dev/null", "/bin/sh", "-c", &line]),
     };
-    command.current_dir(project).envs(variables.iter().copied());
+    command.current_dir(project).env_remove("ZEROTRUST_ANCHOR");
+    command.envs(variables.iter().copied());
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -3124,4 +3138,49 @@ fn seal_and_verify_with_the_key_file_take_the_passphrase_at_a_terminal() {
         output.starts_with("ERROR ") && output.contains("did not give the public key"),
         "{output}"
     );
+}
+
+/// `seal` refuses a key that has no passphrase (SPEC.md, decision 9). With such a key,
+/// `ssh-keygen` asks nothing, and the owner gets no moment to approve the block. Here a copy
+/// of the key file of the owner has no passphrase: it is the same key. `seal` adds no seal
+/// with it. Thus a change of the data cannot become the new seal with no approval.
+#[cfg(unix)]
+#[test]
+fn seal_refuses_a_key_that_has_no_passphrase() {
+    let (project, anchor) = iris_project("seal_no_passphrase");
+    let open = anchor.with_file_name("open");
+    fs::copy(owner_key(&anchor), &open).unwrap();
+    let changed = Command::new(SSH_KEYGEN)
+        .args(["-q", "-p", "-P", passphrase(), "-N", "", "-f"])
+        .arg(&open)
+        .stdin(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(changed.success());
+    let refused = |number: u64| {
+        // The ERROR line is the only line: `seal` shows no block for a key that it refuses.
+        let line = format!(
+            "ERROR zerotrust added no seal: the key `{}` has no passphrase. Your passphrase is your approval of a seal. Give the key a passphrase with `ssh-keygen -p -f <key file>`, and then run `zerotrust seal` again.\n",
+            open.display()
+        );
+        assert_eq!(seal_with_key(&project, &anchor, &open), (2, line));
+        let seal = anchor.join(format!("seals/{number}"));
+        assert!(!seal.exists() && !anchor.join("new").exists());
+    };
+    // The first seal.
+    refused(1);
+    // The key file with the passphrase makes seal 1.
+    assert_eq!(seal(&project, &anchor).0, 0);
+    // `verify --key` does not refuse the key file with no passphrase: decision 9 names only
+    // `seal`. `ssh-keygen` asks nothing, and the verdict is the verdict of the key of the owner.
+    let fingerprint = real_fingerprint(&owner_key(&anchor).with_extension("pub"));
+    let (anchor_text, open_text) = (anchor.to_str().unwrap(), open.to_str().unwrap());
+    let flags = ["verify", "--anchor", anchor_text, "--key", open_text];
+    let pass = (0, format!("PASS seal 1 {fingerprint}\n"));
+    assert_eq!(run(&project, &flags), pass);
+    // Then a protected byte changes.
+    fs::copy("tests/data/bezdekIris.data", project.join("data/iris.data")).unwrap();
+    refused(2);
+    let fail = "FAIL data/iris.data: changed, block 1\n".to_string();
+    assert_eq!(verify(&project, &anchor), (1, fail));
 }

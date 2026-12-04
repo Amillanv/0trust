@@ -219,8 +219,11 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    /// The words of the error for a part of the work folder that is not what `seal` wrote.
-    const NOT_WRITTEN: &str = "in the anchor is not what `seal` wrote.";
+    /// The start of the error for a part of the work folder that is not what `seal` wrote.
+    fn not_written(path: &Path) -> String {
+        let end = "in the anchor is not what `seal` wrote.";
+        format!("zerotrust added no seal: `{}` {end}", path.display())
+    }
 
     /// Makes a work folder for one test, with the three files as `seal` writes them.
     fn work_folder(name: &str) -> PathBuf {
@@ -250,10 +253,7 @@ mod tests {
         for name in ["policy", "manifest", "seal"] {
             let path = new.join(name);
             let bytes = fs::read(&path).unwrap();
-            let start = format!(
-                "zerotrust added no seal: `{}` {NOT_WRITTEN}",
-                path.display()
-            );
+            let start = not_written(&path);
             // One different byte, one byte more, one byte fewer, and no file.
             let different = [&[bytes[0] ^ 1][..], &bytes[1..]].concat();
             let longer = [&bytes[..], b"x"].concat();
@@ -282,12 +282,8 @@ mod tests {
         let new = work_folder("link_and_read");
         let link = new.with_file_name("link");
         std::os::unix::fs::symlink(&new, &link).unwrap();
-        let start = format!(
-            "zerotrust added no seal: `{}` {NOT_WRITTEN}",
-            link.display()
-        );
         let error = examined(&link).unwrap_err();
-        assert!(error.starts_with(&start), "{error}");
+        assert!(error.starts_with(&not_written(&link)), "{error}");
         // A path below a file gives a read error that is not "absent".
         let below = new.join("policy").join("new");
         let start = format!(

@@ -1,0 +1,133 @@
+name: release
+
+# Build, test, package, and attest zerotrust for one tag. The result is a draft release.
+#
+# Trust rules of this workflow:
+# - A tag `v*` starts a release. The owner pushes the tag.
+# - The job `build` runs code of the repository. Its token can only read, and it has no secret.
+# - The job `release` can write. It does not check out and does not run code of the repository.
+# - Each file of the release gets an attestation of its build. The attestation names this
+#   repository, this workflow, and the commit of the tag.
+# - The release is a draft. The owner reads it and publishes it.
+# - A pull request that changes this file runs only the job `build`, as a test of this file.
+# - GitHub takes this file from the commit of the tag. Thus the check "the tag is a commit of
+#   main" stops an accident. It does not stop a person who can push a tag.
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [".github/workflows/release.yml"]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          # The Linux programs are static (musl). They do not depend on the C library of a system.
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+          - runner: macos-15
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - name: Check out the code, with the history of main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: The tag is a commit of main
+        if: github.ref_type == 'tag'
+        run: |
+          git merge-base --is-ancestor HEAD origin/main || {
+            echo "The tag $GITHUB_REF_NAME is not a commit of main. Put the tag on a commit of main."
+            exit 1
+          }
+
+      - name: Install the toolchain of rust-toolchain.toml, with the target
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add "$TARGET"
+
+      - name: Tests on this platform
+        run: cargo test --locked --target "$TARGET"
+
+      - name: Build
+        run: cargo build --release --locked --target "$TARGET"
+
+      - name: Package, with the version that the program gives
+        run: |
+          set -euo pipefail
+          version="$("target/$TARGET/release/zerotrust" --version)"
+          version="${version#zerotrust }"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "The tag is $GITHUB_REF_NAME, but the program has the version $version. Make the tag and the version in Cargo.toml equal."
+            exit 1
+          fi
+          name="zerotrust-$version-$TARGET"
+          mkdir "$name"
+          cp "target/$TARGET/release/zerotrust" LICENSE README.md "$name/"
+          tar -czf "$name.tar.gz" "$name"
+          tar -tzf "$name.tar.gz"
+
+      - name: Give the package to the job `release`
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: zerotrust-*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # It makes the draft release.
+      id-token: write # It gets the certificate that signs the attestation.
+      attestations: write # It stores the attestation.
+    steps:
+      - name: Get the packages of the job `build`
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Write the hashes of the packages
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum zerotrust-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Attest each package and the file of the hashes
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
+
+      - name: Make the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # A version with `-` is a test release, for example 0.1.0-alpha.1.
+          case "$GITHUB_REF_NAME" in *-*) pre=true ;; *) pre=false ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease="$pre" \
+            --title "zerotrust ${GITHUB_REF_NAME#v}" \
+            --notes "CHANGELOG.md of this tag has the changes. To examine a file: gh attestation verify <file> --repo $GITHUB_REPOSITORY"

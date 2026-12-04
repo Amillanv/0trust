@@ -2660,3 +2660,93 @@ fn verify_with_the_key_file_needs_a_good_status_of_ssh_keygen() {
     let pass = (0, format!("PASS seal 1 {fingerprint}\n"));
     assert_eq!(verify_with_status("0"), pass);
 }
+
+/// `seal` examines the work folder on the disk before the new seal gets its number. Here a
+/// program changes that folder while `ssh-keygen` runs: the time of the passphrase. `seal`
+/// adds no seal, and the anchor is as before. `seal` also writes through no link, and it
+/// changes no file that the program put there.
+#[cfg(unix)]
+#[test]
+fn seal_adds_no_seal_if_the_work_folder_changed_while_ssh_keygen_ran() {
+    use std::os::unix::fs::PermissionsExt;
+    // Each case: a name, the change, and the path that the ERROR line must name.
+    let cases = [
+        (
+            "manifest",
+            "echo late >> \"$ZT_NEW/manifest\"",
+            "new/manifest",
+        ),
+        ("policy", "echo late >> \"$ZT_NEW/policy\"", "new/policy"),
+        ("absent", "rm \"$ZT_NEW/policy\"", "new/policy"),
+        // The work folder becomes a link to a folder that has the same files.
+        (
+            "link",
+            "mv \"$ZT_NEW\" \"$ZT_NEW.real\" && ln -s \"$ZT_NEW.real\" \"$ZT_NEW\"",
+            "new",
+        ),
+        // One file becomes a link to a file that has the same bytes.
+        (
+            "file_link",
+            "mv \"$ZT_NEW/manifest\" \"$ZT_NEW.copy\" && ln -s \"$ZT_NEW.copy\" \"$ZT_NEW/manifest\"",
+            "new/manifest",
+        ),
+        // The name `seal` is a link to a different file, before zerotrust writes that name.
+        (
+            "seal_link",
+            "echo victim > \"$ZT_NEW.victim\" && ln -s \"$ZT_NEW.victim\" \"$ZT_NEW/seal\"",
+            "new/seal",
+        ),
+    ];
+    for (case, change, named) in cases {
+        let (project, anchor) = sealed_iris_project(&format!("seal_work_folder_{case}"));
+        // This program makes the change, and then it runs the real `ssh-keygen`.
+        let tools = anchor.with_file_name("tools");
+        fs::create_dir(&tools).unwrap();
+        let script = format!("#!/bin/sh\n{change}\nPATH=/usr/bin:/bin exec ssh-keygen \"$@\"\n");
+        fs::write(tools.join("ssh-keygen"), script).unwrap();
+        fs::set_permissions(tools.join("ssh-keygen"), fs::Permissions::from_mode(0o755)).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
+        command.args(["seal", "--anchor", anchor.to_str().unwrap(), "--key"]);
+        command.arg(owner_key(&anchor)).current_dir(&project);
+        command.env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
+        command.env("ZT_NEW", anchor.join("new"));
+        let (status, output) = finish(command);
+        assert_eq!(status, 2, "{case}: {output}");
+        // The block comes first, and then one ERROR line. The line names the path, and it
+        // does not say that it knows the cause.
+        let block = format!(
+            "From seal 1 to the new seal 2: no difference. Seal 2 has the same policy and the same files as seal 1.\n{}",
+            approve_line(2)
+        );
+        let error = format!(
+            "ERROR zerotrust added no seal: `{}` in the anchor is not what `seal` wrote. If a different program writes into the anchor, stop it. Then run `zerotrust seal` again.\n",
+            anchor.join(named).display()
+        );
+        assert_eq!(output, format!("{block}{error}"), "{case}");
+        // The anchor has seal 1 only, and no work folder.
+        assert!(
+            fs::symlink_metadata(anchor.join("seals/2")).is_err(),
+            "{case}"
+        );
+        assert!(fs::symlink_metadata(anchor.join("new")).is_err(), "{case}");
+        // zerotrust wrote no file through the link of the folder, and it did not change the
+        // file behind the link `seal`.
+        assert!(!anchor.join("new.real/seal").exists(), "{case}");
+        // `seal` deleted only the link. The folder behind it keeps its two files, with the
+        // bytes of seal 1: the new seal had no difference.
+        for name in ["policy", "manifest"].iter().filter(|_| case == "link") {
+            let behind = fs::read(anchor.join("new.real").join(name)).unwrap();
+            assert_eq!(behind, fs::read(anchor.join("seals/1").join(name)).unwrap());
+        }
+        if case == "seal_link" {
+            let victim = fs::read_to_string(anchor.join("new.victim")).unwrap();
+            assert_eq!(victim, "victim\n");
+        }
+        // The verdict is the verdict of seal 1. The next `seal` adds seal 2.
+        let fingerprint = real_fingerprint(&owner_key(&anchor).with_extension("pub"));
+        let pass = |number: u64| (0, format!("PASS seal {number} {fingerprint}\n"));
+        assert_eq!(verify(&project, &anchor), pass(1), "{case}");
+        assert_eq!(seal(&project, &anchor).0, 0, "{case}");
+        assert_eq!(verify(&project, &anchor), pass(2), "{case}");
+    }
+}

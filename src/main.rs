@@ -171,7 +171,8 @@ fn seal(flag: Option<&str>, key_file: &str) -> Result<ExitCode, String> {
 }
 
 /// Makes the three files of the next seal in the work folder. It gives the folder its number
-/// only after the check of `seal`: the new seal is good for the key of the anchor.
+/// only after two checks: the new seal is good for the key of the anchor, and the files on
+/// the disk have the bytes of that seal.
 fn sign(
     anchor: &Path,
     new: &Path,
@@ -205,9 +206,8 @@ fn sign(
     }
     let (policy, manifest) = (policy.as_bytes(), manifest.as_bytes());
     let text = seal::text(number, policy, manifest, before.as_deref());
-    let fail = |e: std::io::Error| format!("cannot write seal {number} into the anchor: {e}.");
     for (name, bytes) in [("policy", policy), ("manifest", manifest)] {
-        fs::write(new.join(name), bytes).map_err(fail)?;
+        anchor::write(new, name, bytes)?;
     }
     // The text is not a file. Thus `ssh-keygen` signs the bytes that this program made.
     let signature = seal::sign(&text, key_file)?;
@@ -218,7 +218,12 @@ fn sign(
         ));
     }
     // The file `seal` gets the bytes that the check above examined.
-    fs::write(new.join("seal"), &signature).map_err(fail)?;
+    anchor::write(new, "seal", &signature)?;
+    // The check above examined the bytes in memory. The owner gave the passphrase after the
+    // first two files were on the disk. Thus the folder gets its number only if zerotrust
+    // reads the bytes of the three files from the disk again, and they are the same.
+    anchor::examine(new, policy, manifest, &signature)?;
+    let fail = |e: std::io::Error| format!("cannot write seal {number} into the anchor: {e}.");
     anchor::finish(anchor, new, number).map_err(fail)?;
     println!("seal {number} is in the anchor. Protected files: {count}. Key: {fingerprint}");
     Ok(ExitCode::SUCCESS)

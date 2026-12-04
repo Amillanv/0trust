@@ -2623,3 +2623,38 @@ fn verify_with_the_key_file_reads_a_key_that_has_a_comment_that_is_not_utf8_text
     let flags = ["verify", "--anchor", anchor_text, "--key", key];
     assert_eq!(run(&project, &flags), pass);
 }
+
+/// `verify --key` needs a good status of `ssh-keygen`. Here a false `ssh-keygen` gives the
+/// public key of the anchor and ends with a bad status. That is an ERROR, not a verdict.
+#[cfg(unix)]
+#[test]
+fn verify_with_the_key_file_needs_a_good_status_of_ssh_keygen() {
+    use std::os::unix::fs::PermissionsExt;
+    let (project, anchor) = sealed_iris_project("key_bad_status");
+    let tools = anchor.with_file_name("tools");
+    fs::create_dir(&tools).unwrap();
+    let key = owner_key(&anchor);
+    let verify_with_status = |status: &str| {
+        let script = "#!/bin/sh\ncat \"$ZT_PUBLIC\"\nexit \"$ZT_STATUS\"\n";
+        fs::write(tools.join("ssh-keygen"), script).unwrap();
+        fs::set_permissions(tools.join("ssh-keygen"), fs::Permissions::from_mode(0o755)).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
+        command.args(["verify", "--anchor", anchor.to_str().unwrap(), "--key"]);
+        command.arg(&key).current_dir(&project);
+        command.env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
+        command
+            .env("ZT_PUBLIC", key.with_extension("pub"))
+            .env("ZT_STATUS", status);
+        finish(command)
+    };
+    let (status, output) = verify_with_status("1");
+    assert_eq!(status, 2, "{output}");
+    assert!(
+        output.starts_with("ERROR ") && output.contains("did not give the public key"),
+        "{output}"
+    );
+    assert!(!output.contains("PASS"), "{output}");
+    // The same program with a good status gives the verdict. Thus only the status made the
+    // difference above.
+    assert!(verify_with_status("0").1.starts_with("PASS seal 1 SHA256:"));
+}

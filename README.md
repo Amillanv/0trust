@@ -115,7 +115,7 @@ An agent must not be able to write the anchor or to read the signing key.
 | | No flag | `--key <key file>` | `--fingerprint <fingerprint>` |
 |---|---|---|---|
 | Where | Each computer | Your computer | A second computer, for example GitHub |
-| What you give | Nothing | Your passphrase | The fingerprint of your key, one time |
+| What you give | Nothing | Your passphrase | The fingerprint of your key, at each run. You save it one time. |
 | A protected file changed | `FAIL` | `FAIL` | `FAIL` |
 | The anchor has a different key and its own seals | `PASS`, with a different fingerprint | `FAIL` | `FAIL` |
 | The newest seal was deleted, and the data of the seal before it is back | `PASS`, with a lower number | `PASS`, with a lower number | `PASS`, with a lower number |

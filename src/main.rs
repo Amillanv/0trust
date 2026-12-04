@@ -35,12 +35,29 @@ fn main() -> ExitCode {
     })
 }
 
+/// The format characters of Unicode (the category Cf): the first and the last character of
+/// each range. The list is from UnicodeData.txt of Unicode 18.0. Unicode 16.0 and 17.0 have
+/// the same 170 characters. An example is U+202E: it turns the text that follows.
+const FORMAT: [u32; 42] = [
+    0xAD, 0xAD, 0x600, 0x605, 0x61C, 0x61C, 0x6DD, 0x6DD, 0x70F, 0x70F, 0x890, 0x891, 0x8E2, 0x8E2,
+    0x180E, 0x180E, 0x200B, 0x200F, 0x202A, 0x202E, 0x2060, 0x2064, 0x2066, 0x206F, 0xFEFF, 0xFEFF,
+    0xFFF9, 0xFFFB, 0x110BD, 0x110BD, 0x110CD, 0x110CD, 0x13430, 0x1343F, 0x1BCA0, 0x1BCA3,
+    0x1D173, 0x1D17A, 0xE0001, 0xE0001, 0xE0020, 0xE007F,
+];
+
 /// Prints one line that can have text from a file or an argument: a FAIL line, an ERROR line,
-/// or a line of the block of `seal`. It shows a control character as its code. Thus a
-/// name or an argument cannot start a new line, and cannot change what a terminal shows:
-/// a line that starts with the word of a verdict comes only from zerotrust.
+/// or a line of the block of `seal`. It shows these characters as codes: a control character,
+/// a format character, and the two separators U+2028 and U+2029 (SPEC.md, the row of
+/// Stage 2). Thus a name or an argument cannot start a new line, and cannot change what a
+/// terminal shows: a line that starts with the word of a verdict comes only from zerotrust.
 fn line(text: &str) {
-    let show = |c: char| match c.is_control() {
+    let format = |c: char| {
+        FORMAT
+            .chunks(2)
+            .any(|range| (range[0]..=range[1]).contains(&(c as u32)))
+    };
+    let hidden = |c: char| c.is_control() || format(c) || matches!(c, '\u{2028}' | '\u{2029}');
+    let show = |c: char| match hidden(c) {
         true => c.escape_default().to_string(),
         false => c.to_string(),
     };

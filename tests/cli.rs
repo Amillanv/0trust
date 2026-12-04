@@ -2852,3 +2852,80 @@ fn seal_adds_nothing_when_it_cannot_read_the_rules_of_the_sealed_policy() {
         );
     }
 }
+
+/// The format characters of Unicode (the category Cf), as ranges from the first to the last.
+/// The test has its own list, from the file UnicodeData.txt of Unicode 18.0. Unicode 16.0 and
+/// 17.0 have the same 170 characters.
+const FORMAT_RANGES: [(u32, u32); 21] = [
+    (0xAD, 0xAD),
+    (0x600, 0x605),
+    (0x61C, 0x61C),
+    (0x6DD, 0x6DD),
+    (0x70F, 0x70F),
+    (0x890, 0x891),
+    (0x8E2, 0x8E2),
+    (0x180E, 0x180E),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x2064),
+    (0x2066, 0x206F),
+    (0xFEFF, 0xFEFF),
+    (0xFFF9, 0xFFFB),
+    (0x110BD, 0x110BD),
+    (0x110CD, 0x110CD),
+    (0x13430, 0x1343F),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0001, 0xE0001),
+    (0xE0020, 0xE007F),
+];
+
+/// A format character or a line separator in a name can change what a terminal shows: U+202E
+/// turns the text that follows, and U+2028 starts a line. Each output line shows each format
+/// character, U+2028, and U+2029 as its code, as for a control character (SPEC.md, the row
+/// of Stage 2). Each other character goes out with no change.
+#[test]
+fn an_output_line_shows_each_format_character_and_line_separator_as_its_code() {
+    let (project, anchor) = sealed_iris_project("format_characters");
+    let ranges = FORMAT_RANGES.iter();
+    let hidden: Vec<char> = ranges
+        .clone()
+        .flat_map(|(first, last)| *first..=*last)
+        .chain([0x2028, 0x2029])
+        .map(|code| char::from_u32(code).unwrap())
+        .collect();
+    assert_eq!(hidden.len(), 172);
+    let not_a_folder = |name: &str| {
+        let line =
+            format!("ERROR the anchor `{name}` is not a folder. Make it outside the project.\n");
+        (2, line)
+    };
+    // The anchor in the argument is not there, and the line shows the argument.
+    let name = hidden.iter().map(|c| format!("a{c}"));
+    let name = name.collect::<Vec<String>>().concat();
+    let codes = hidden.iter().map(|c| format!("a\\u{{{:x}}}", *c as u32));
+    let codes = codes.collect::<Vec<String>>().concat();
+    assert_eq!(
+        run(&project, &["verify", "--anchor", &name]),
+        not_a_folder(&codes)
+    );
+    // The character before each range and the character after it, and letters of other
+    // languages, go out with no change.
+    let near: String = ranges
+        .flat_map(|(first, last)| [first - 1, last + 1])
+        .chain([0x2027, 0xE9, 0xF1, 0x65E5])
+        .filter_map(char::from_u32)
+        .filter(|c| !hidden.contains(c))
+        .collect();
+    assert_eq!(near.chars().count(), 45);
+    assert_eq!(
+        run(&project, &["verify", "--anchor", &near]),
+        not_a_folder(&near)
+    );
+    // The case of SPEC.md: such a character in the name of a file.
+    fs::write(project.join("data/a\u{202e}b.csv"), "new").unwrap();
+    fs::write(project.join("data/c\u{2028}PASS seal 1"), "new").unwrap();
+    let lines = "FAIL data/a\\u{202e}b.csv: new file\n\
+        FAIL data/c\\u{2028}PASS seal 1: new file\n";
+    assert_eq!(verify(&project, &anchor), (1, lines.to_string()));
+}

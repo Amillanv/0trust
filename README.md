@@ -36,7 +36,7 @@ zerotrust does not do these things today:
 
 - It does not link a result to the run that made it. That is Stage 3.
 - It does not find a change that an agent takes back before `verify` reads the file.
-- It does not find an old copy of the anchor together with the old data. An example is a deleted newest seal, with the data of the seal before it. Compare the number in the `PASS` line.
+- It does not find an old copy of the anchor together with the old data. An example is a deleted newest seal, with the data of the seal before it. Give `verify` the lowest number that you expect, with `--seal-at-least <number>`, or compare the number in the `PASS` line.
 - It does not protect the anchor or the key. On the computer of the owner, an agent can often
   write the anchor and read the key file.
 - It does not know each way for `ssh-keygen` to sign with no passphrase. `seal` gives `ssh-keygen` an empty environment: no variable of your shell goes to it, for example `SSH_AUTH_SOCK` or `SSH_ASKPASS`. We tested no other way.
@@ -118,7 +118,7 @@ An agent must not be able to write the anchor or to read the signing key.
 | What you give | Nothing | Your passphrase | The fingerprint of your key, at each run. You save it one time. |
 | A protected file changed | `FAIL` | `FAIL` | `FAIL` |
 | The anchor has a different key and its own seals | `PASS`, with a different fingerprint | `FAIL` | `FAIL` |
-| The newest seal was deleted, and the data of the seal before it is back | `PASS`, with a lower number | `PASS`, with a lower number | `PASS`, with a lower number |
+| The newest seal was deleted, and the data of the seal before it is back | `PASS`, with a lower number | `PASS`, with a lower number | `PASS`, with a lower number. With `--seal-at-least <number>`, each of the three gives `FAIL` |
 
 With `--key`, `ssh-keygen` asks for your passphrase and gives your public key: you keep no value in a file. A different key gives `FAIL key of the anchor: expected the fingerprint ..., found ...`, and `verify` does not compare the data.
 

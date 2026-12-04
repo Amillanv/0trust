@@ -80,32 +80,34 @@ fn command() -> Result<ExitCode, String> {
             println!("zerotrust {}", env!("CARGO_PKG_VERSION"));
             Ok(ExitCode::SUCCESS)
         }
-        ("init", Some((None, None, None))) => init(),
-        ("init", Some((anchor, Some(key), None))) => init_key(anchor, key),
-        ("seal", Some((anchor, Some(key), None))) => seal(anchor, key),
-        ("seal", Some((_, None, None))) => Err("`seal` needs `--key <key file>`: the owner signs each seal.".into()),
-        ("verify", Some((anchor, key, fingerprint))) => verify(anchor, key, fingerprint),
-        _ => Err("Use: zerotrust <init | seal | verify | --version> [--anchor <folder>] [--key <file>] [--fingerprint <fingerprint>]. See SPEC.md.".into()),
+        ("init", Some((None, None, None, None))) => init(),
+        ("init", Some((anchor, Some(key), None, None))) => init_key(anchor, key),
+        ("seal", Some((anchor, Some(key), None, None))) => seal(anchor, key),
+        ("seal", Some((_, None, None, None))) => Err("`seal` needs `--key <key file>`: the owner signs each seal.".into()),
+        ("verify", Some((anchor, key, fingerprint, lowest))) => verify(anchor, key, fingerprint, lowest),
+        _ => Err("Use: zerotrust <init | seal | verify | --version> [--anchor <folder>] [--key <file>] [--fingerprint <fingerprint>] [--seal-at-least <number>]. See SPEC.md.".into()),
     }
 }
 
-/// The values of the flags `--anchor`, `--key`, and `--fingerprint`, in this order.
-type Flags<'a> = (Option<&'a str>, Option<&'a str>, Option<&'a str>);
+/// The values of the flags `--anchor`, `--key`, `--fingerprint`, and `--seal-at-least`.
+type Flags<'a> = (Flag<'a>, Flag<'a>, Flag<'a>, Flag<'a>);
+type Flag<'a> = Option<&'a str>;
 
 /// Reads the flags after the command: `--anchor <folder>`, `--key <file>`, and
 /// `--fingerprint <fingerprint>`, each one time at the most, in each order. Gives `None` for
 /// each other argument.
 fn flags<'a>(args: &[&'a str]) -> Option<Flags<'a>> {
-    let (mut anchor, mut key, mut fingerprint) = (None, None, None);
+    let (mut anchor, mut key, mut fingerprint, mut lowest) = (None, None, None, None);
     for pair in args.chunks(2) {
         match pair {
             ["--anchor", value] if anchor.is_none() => anchor = Some(*value),
             ["--key", value] if key.is_none() => key = Some(*value),
             ["--fingerprint", value] if fingerprint.is_none() => fingerprint = Some(*value),
+            ["--seal-at-least", value] if lowest.is_none() => lowest = Some(*value),
             _ => return None,
         }
     }
-    Some((anchor, key, fingerprint))
+    Some((anchor, key, fingerprint, lowest))
 }
 
 /// Writes a new file. It does not replace a file that is there. Then it does the check of
@@ -365,7 +367,15 @@ fn verify(
     flag: Option<&str>,
     key_file: Option<&str>,
     expected: Option<&str>,
+    lowest: Option<&str>,
 ) -> Result<ExitCode, String> {
+    // The number has the form that zerotrust writes: digits only, with no zero at the start.
+    let lowest = lowest.map(|text| {
+        let number = text.parse::<u64>().ok();
+        let number = number.filter(|number| number.to_string() == text);
+        number.ok_or("`--seal-at-least` needs a number, for example `--seal-at-least 13`.")
+    });
+    let lowest = lowest.transpose()?;
     if key_file.is_some() && expected.is_some() {
         return Err("give `verify` the flag `--key` or the flag `--fingerprint`, not the two. Each one gives the expected fingerprint.".into());
     }
@@ -407,6 +417,14 @@ fn verify(
     // `seal` must read the sealed policy and the sealed manifest to show the differences.
     // Thus a new seal is not possible after one that this program cannot read.
     let fix = "Get the anchor back from a copy, or make a new anchor.";
+    // The owner signed the number of this seal. A number below the lowest expected number
+    // shows an old copy of the anchor, or a deleted seal: zerotrust does not compare the data.
+    if let Some(lowest) = lowest.filter(|lowest| number < *lowest) {
+        line(&format!(
+            "FAIL number of the newest seal: expected {lowest} or higher, found {number}"
+        ));
+        return Ok(ExitCode::from(FAIL));
+    }
     let as_text = |bytes: Vec<u8>, name: &str| {
         String::from_utf8(bytes)
             .map_err(|_| format!("the {name} of seal {number} is not UTF-8 text. {fix}"))

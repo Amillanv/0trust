@@ -106,7 +106,7 @@ An agent must not be able to write the anchor or to read the signing key.
 - Give the signing key a passphrase, and do not put the key into an `ssh-agent`. With no passphrase, or with a program that gives the passphrase, `seal` signs with no question: you get no moment to stop.
 - The variable `ZEROTRUST_ANCHOR` can give the anchor in place of `--anchor`.
 - A program that reads the verdict uses the status, not the text.
-- `seal` and `verify --key` run the first `ssh-keygen` of the PATH. They do not run one that is in the project.
+- `seal` and `verify --key` run the first `ssh-keygen` of the PATH. They do not run one that is in the project. A false `ssh-keygen` in a different folder of the PATH gets your passphrase, and zerotrust cannot find that.
 
 ## Three ways to run `verify`
 

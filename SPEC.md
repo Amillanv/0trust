@@ -71,7 +71,7 @@ One word has one meaning.
 |---|---|---|
 | 0 | The repository, the rules, the guardrails. | The checks run on each pull request. |
 | 1 | `init`, `seal`, `verify`. The rule `immutable`. The reader for blocks of bytes: it reads all formats. | A change of one bit in a protected file gives `FAIL`. A change of the policy or the manifest with no new seal gives `FAIL`. A seal that is not the newest seal of the anchor gives `FAIL`. |
-| 2 | Stage 1, made stronger. The expected fingerprint for `verify`. The differences in the output of `seal`. The blocks in a `FAIL` line. The rules of a changed policy in the output of `seal`. Unicode format characters and line separators as codes. Only `/usr/bin/ssh-keygen`, with an empty environment, and a key with a passphrase. A tag for each release. | The owner can give `verify` the expected fingerprint, as a value or with the key file. A different fingerprint gives `FAIL`. `seal` shows each difference from the newest seal before the owner signs. A `FAIL` line names the blocks that changed. For a changed policy, `seal` shows each rule that the policy adds or removes. Each output line shows these characters as codes: the control characters and the format characters of Unicode (the categories Cc and Cf), U+2028, and U+2029. `seal` and `verify --key` run only `/usr/bin/ssh-keygen`, with an empty environment. `seal` refuses a key that has no passphrase. The README installs zerotrust from a tag. |
+| 2 | Stage 1, made stronger. The expected fingerprint and the lowest expected number for `verify`. The differences in the output of `seal`. The blocks in a `FAIL` line. The rules of a changed policy in the output of `seal`. Unicode format characters and line separators as codes. Only `/usr/bin/ssh-keygen`, with an empty environment, and a key with a passphrase. A tag for each release. | The owner can give `verify` the expected fingerprint, as a value or with the key file. A different fingerprint gives `FAIL`. The owner can give `verify` the lowest number that the newest seal can have. A lower number gives `FAIL`. `seal` shows each difference from the newest seal before the owner signs. A `FAIL` line names the blocks that changed. For a changed policy, `seal` shows each rule that the policy adds or removes. Each output line shows these characters as codes: the control characters and the format characters of Unicode (the categories Cc and Cf), U+2028, and U+2029. `seal` and `verify --key` run only `/usr/bin/ssh-keygen`, with an empty environment. `seal` refuses a key that has no passphrase. The README installs zerotrust from a tag. |
 | 3 | `run` and `audit`. | Each result has a receipt in the anchor. `audit` finds a receipt that is absent or changed. `audit` shows what changed between two seals, and which key made each seal. |
 | 4 | The rule `append_only`. The reader for lines (text, CSV). | The verdict names each record that changed. |
 | 5 | `reproduce`. | A second run of a receipt gives the same results, or zerotrust shows the difference. |
@@ -175,7 +175,11 @@ The owner made these decisions:
    computer, the flag `--fingerprint` gives it as a value. On the computer of the owner, the flag
    `--key` gives the key file: `ssh-keygen` asks for the passphrase and gives the public key. A
    different fingerprint gives `FAIL`. With no flag, `verify` does not examine the fingerprint.
-   zerotrust has no flag for an expected number: "Limits" says what a copy with fewer seals gives.
+   The flag `--seal-at-least <number>` gives the lowest number that the newest seal can have.
+   A lower number gives `FAIL`: it shows an old copy of the anchor, or a deleted seal. A second
+   computer keeps the highest number that it saw, and gives it at the next run. zerotrust keeps
+   no number: it has no place that an agent cannot write. The flag is "this number or higher",
+   and not "this number": a new seal of the owner must not give `FAIL`.
 9. `seal` and `verify --key` run the program `/usr/bin/ssh-keygen` and no other program.
    zerotrust has no flag and no variable for a different program, and it does not use the
    PATH. On a computer with no `/usr/bin/ssh-keygen`, `seal` and `verify --key` give `ERROR`.

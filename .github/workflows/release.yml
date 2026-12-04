@@ -5,11 +5,14 @@ name: release
 # Trust rules of this workflow:
 # - A tag `v*` starts a release. The owner pushes the tag.
 # - The job `build` runs code of the repository. Its token can only read, and it has no secret.
+# - The job `package` has no token right. It accepts exactly one package for each target of
+#   `build`, and no other file.
 # - The job `release` can write. It does not check out and does not run code of the repository.
+#   It gives no release to a tag that moved after the build.
 # - Each file of the release gets an attestation of its build. The attestation names this
 #   repository, this workflow, and the commit of the tag.
 # - The release is a draft. The owner reads it and publishes it.
-# - A pull request that changes this file runs only the job `build`, as a test of this file.
+# - A pull request that changes this file runs `build` and `package`, as a test of this file.
 # - GitHub takes this file from the commit of the tag. Thus the check "the tag is a commit of
 #   main" stops an accident. It does not stop a person who can push a tag.
 
@@ -43,6 +46,9 @@ jobs:
       contents: read
     env:
       TARGET: ${{ matrix.target }}
+    outputs:
+      # Each job of the matrix gives the same value.
+      version: ${{ steps.package.outputs.version }}
     steps:
       - name: Check out the code, with the history of main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -50,13 +56,17 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: The tag is a commit of main
-        if: github.ref_type == 'tag'
+      - name: The code is the commit of this run, and a tag is a commit of main
         run: |
-          git merge-base --is-ancestor HEAD origin/main || {
+          set -euo pipefail
+          if [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]; then
+            echo "The code is not the commit $GITHUB_SHA of this run. Start a new run."
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = tag ] && ! git merge-base --is-ancestor HEAD origin/main; then
             echo "The tag $GITHUB_REF_NAME is not a commit of main. Put the tag on a commit of main."
             exit 1
-          }
+          fi
 
       - name: Install the toolchain of rust-toolchain.toml, with the target
         run: |
@@ -69,7 +79,13 @@ jobs:
       - name: Build
         run: cargo build --release --locked --target "$TARGET"
 
+      # A test of this file: the job `package` must not get this file.
+      - name: Put a false package into the checkout
+        if: github.event_name == 'pull_request'
+        run: touch zerotrust-false.tar.gz
+
       - name: Package, with the version that the program gives
+        id: package
         run: |
           set -euo pipefail
           version="$("target/$TARGET/release/zerotrust" --version)"
@@ -78,42 +94,95 @@ jobs:
             echo "The tag is $GITHUB_REF_NAME, but the program has the version $version. Make the tag and the version in Cargo.toml equal."
             exit 1
           fi
+          # The package goes into a new folder outside the checkout. Thus no file of the
+          # repository can be next to it. `mkdir` stops if the folder is there.
           name="zerotrust-$version-$TARGET"
-          mkdir "$name"
-          cp "target/$TARGET/release/zerotrust" LICENSE README.md "$name/"
-          tar -czf "$name.tar.gz" "$name"
-          tar -tzf "$name.tar.gz"
+          mkdir "$RUNNER_TEMP/package"
+          mkdir "$RUNNER_TEMP/package/$name"
+          cp "target/$TARGET/release/zerotrust" LICENSE README.md "$RUNNER_TEMP/package/$name/"
+          tar -czf "$RUNNER_TEMP/package/$name.tar.gz" -C "$RUNNER_TEMP/package" "$name"
+          tar -tzf "$RUNNER_TEMP/package/$name.tar.gz"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "file=$RUNNER_TEMP/package/$name.tar.gz" >> "$GITHUB_OUTPUT"
 
-      - name: Give the package to the job `release`
+      - name: Give the one package to the job `package`
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.target }}
-          path: zerotrust-*.tar.gz
+          name: package-${{ matrix.target }}
+          path: ${{ steps.package.outputs.file }}
+          if-no-files-found: error
+          retention-days: 7
+
+  package:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Get the packages of the job `build`
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+
+      - name: The files are exactly the three packages. Write their hashes
+        working-directory: dist
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C # `ls` gives the same order on each computer.
+          # The targets of the matrix of `build`, in the order of `ls`.
+          expected="$(for target in aarch64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
+            echo "zerotrust-$VERSION-$target.tar.gz"
+          done)"
+          found="$(ls -A)"
+          if [ "$found" != "$expected" ]; then
+            echo "The job build gave these files:"
+            echo "$found"
+            echo "A release has exactly these files:"
+            echo "$expected"
+            exit 1
+          fi
+          sha256sum zerotrust-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Give the four files to the job `release`
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: dist
           if-no-files-found: error
           retention-days: 7
 
   release:
     if: github.ref_type == 'tag'
-    needs: build
+    needs: package
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write # It makes the draft release.
       id-token: write # It gets the certificate that signs the attestation.
       attestations: write # It stores the attestation.
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Get the packages of the job `build`
+      - name: Get the four files of the job `package`
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: release-files
           path: dist
-          merge-multiple: true
 
-      - name: Write the hashes of the packages
-        working-directory: dist
+      # An attestation is public and stays. Thus this check is before the attestation.
+      - name: The tag is at the commit that the job `build` used
         run: |
           set -euo pipefail
-          sha256sum zerotrust-*.tar.gz > SHA256SUMS
-          cat SHA256SUMS
+          now="$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$GITHUB_REF_NAME" --jq .sha)"
+          if [ "$now" != "$GITHUB_SHA" ]; then
+            echo "The tag $GITHUB_REF_NAME is at the commit $now now. This run built the commit $GITHUB_SHA. Push a new tag."
+            exit 1
+          fi
 
       - name: Attest each package and the file of the hashes
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -121,8 +190,6 @@ jobs:
           subject-path: dist/*
 
       - name: Make the draft release
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           # A version with `-` is a test release, for example 0.1.0-alpha.1.

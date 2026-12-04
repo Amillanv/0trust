@@ -39,7 +39,7 @@ zerotrust does not do these things today:
 - It does not find an old copy of the anchor together with the old data. An example is a deleted newest seal, with the data of the seal before it. Compare the number in the `PASS` line.
 - It does not protect the anchor or the key. On the computer of the owner, an agent can often
   write the anchor and read the key file.
-- It does not know each way for `ssh-keygen` to sign with no passphrase. `seal` stops one way: it hides the variable `SSH_AUTH_SOCK` of an `ssh-agent`. We tested no other way.
+- It does not know each way for `ssh-keygen` to sign with no passphrase. `seal` gives `ssh-keygen` an empty environment: no variable of your shell goes to it, for example `SSH_AUTH_SOCK` or `SSH_ASKPASS`. We tested no other way.
 
 "Limits" in [SPEC.md](SPEC.md) has the full list.
 
@@ -103,10 +103,10 @@ An agent must not be able to write the anchor or to read the signing key.
 - If the size of the file changed, the line also gives the two sizes and their difference in bytes: `size 5242880 to 5242881 (+1)`.
 - After a change that you approve, run `seal` again. `verify` uses the newest seal.
 - Before `ssh-keygen` signs, `seal` shows each difference from the newest seal. `~` is a changed file or policy, `+` is a new file, and `-` is an absent file. For a changed policy, `seal` also shows each rule that the policy removes or adds. A `-` line with `no rule protects it now` is a file that lost its rule. A `+` line with `a new rule protects it` is a file of a new rule. These words do not say if the file is still on the disk, or if it is new there. Your passphrase approves these differences.
-- Give the signing key a passphrase, and do not put the key into an `ssh-agent`. With no passphrase, or with a program that gives the passphrase, `seal` signs with no question: you get no moment to stop.
+- Give the signing key a passphrase. With no passphrase, `seal` signs with no question: you get no moment to stop. `ssh-keygen` asks for the passphrase at your terminal. A program or an `ssh-agent` cannot give it through a variable of your shell.
 - The variable `ZEROTRUST_ANCHOR` can give the anchor in place of `--anchor`.
 - A program that reads the verdict uses the status, not the text. In each line, zerotrust shows a control character, a Unicode format character, U+2028, and U+2029 as a code, for example `\u{202e}`. Thus a file name cannot change what your terminal shows.
-- `seal` and `verify --key` run the first `ssh-keygen` of the PATH. They do not run one that is in the project. A false `ssh-keygen` in a different folder of the PATH gets your passphrase, and zerotrust cannot find that.
+- `seal` and `verify --key` run only `/usr/bin/ssh-keygen`. They do not use the PATH, and zerotrust has no option for a different program. On a computer with no `/usr/bin/ssh-keygen`, they give `ERROR`.
 
 ## Three ways to run `verify`
 

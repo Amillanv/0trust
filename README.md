@@ -105,7 +105,7 @@ An agent must not be able to write the anchor or to read the signing key.
 - Before `ssh-keygen` signs, `seal` shows each difference from the newest seal. `~` is a changed file or policy, `+` is a new file, and `-` is an absent file. For a changed policy, `seal` also shows each rule that the policy removes or adds. A `-` line with `no rule protects it now` is a file that lost its rule. A `+` line with `a new rule protects it` is a file of a new rule. These words do not say if the file is still on the disk, or if it is new there. Your passphrase approves these differences.
 - Give the signing key a passphrase, and do not put the key into an `ssh-agent`. With no passphrase, or with a program that gives the passphrase, `seal` signs with no question: you get no moment to stop.
 - The variable `ZEROTRUST_ANCHOR` can give the anchor in place of `--anchor`.
-- A program that reads the verdict uses the status, not the text.
+- A program that reads the verdict uses the status, not the text. In each line, zerotrust shows a control character, a Unicode format character, U+2028, and U+2029 as a code, for example `\u{202e}`. Thus a file name cannot change what your terminal shows.
 - `seal` and `verify --key` run the first `ssh-keygen` of the PATH. They do not run one that is in the project. A false `ssh-keygen` in a different folder of the PATH gets your passphrase, and zerotrust cannot find that.
 
 ## Three ways to run `verify`

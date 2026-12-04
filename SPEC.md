@@ -102,9 +102,9 @@ zerotrust cannot:
 - Find that an empty protected folder was deleted. The manifest has files only.
 - Stop a change. It finds the change. File permissions and containers stop changes.
 - Stop each way from `ssh-keygen` to an `ssh-agent`. `seal` and `verify --key` give `ssh-keygen` an empty environment. No other way was tested.
-- Know that the owner approved a seal. A program that has the passphrase can type it at a false terminal. A program that has the key with no passphrase can put that key file in place after `seal` examined the key file.
-- Make a new seal after a seal that it cannot read. If the policy or the manifest of the newest seal is not in the form that this program reads, `seal` and `verify` give `ERROR`. The repair is a copy of the anchor, or a new anchor.
-- Show that two names that look the same are different. zerotrust shows control characters, format characters, U+2028, and U+2029 as codes. A character that looks like a different character or like a space goes out with no change.
+- Know that the owner approved a seal. A program that has the passphrase can type it at a false terminal. A program that has the key with no passphrase can put that key file in place after `seal` examined the key file: `seal` opens the key file two times. Such a program can also sign with no zerotrust.
+- Make a new seal after a seal that it cannot read. If the owner signed a policy or a manifest that this program does not read, `seal` and `verify` give `ERROR`. A file of a seal that changed after the signature gives `FAIL`, as the table says. The ways out are the version of zerotrust that made that seal, an older copy of the anchor, or a new anchor. An older copy can give `PASS` for old data, and a new anchor starts a new history.
+- Show that two names that look the same are different. zerotrust shows these characters as codes: the categories Cc and Cf of Unicode, U+2028, and U+2029. Each other character goes out with no change, also one that looks like a different character or like a space.
 - Protect you from an agent that controls the operating system of the computer that gives the verdict.
 
 ### What an agent can do today
@@ -123,7 +123,7 @@ and for no other copy of them.
 | Changes a file of the newest seal, or the file `seal` of the seal before it | `FAIL` | Not possible |
 | Changes a different file of a seal that is not the newest seal | No change of the result: `verify` does not read that file | Not possible |
 | Changes the files of a new seal while `seal` waits for the passphrase | `seal` gives `ERROR` and adds no seal | Not possible |
-| Puts a false `ssh-keygen` in the PATH, or sets `SSH_ASKPASS` | No change of the result: zerotrust runs only `/usr/bin/ssh-keygen`, with an empty environment | Not possible |
+| Puts a false `ssh-keygen` in the PATH, or sets `SSH_ASKPASS` | No change of the result: zerotrust runs only `/usr/bin/ssh-keygen`, with an empty environment | No change of the result |
 | Puts its own key and its own seals into the anchor | `PASS` with a different fingerprint. With `--key`: `FAIL` | Not possible |
 | Deletes the newest seal and puts the old data back | `PASS` with a lower number | Not possible |
 | Has the key file and the passphrase of the owner, and adds a seal | `PASS` with a higher number | Not possible |

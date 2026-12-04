@@ -1443,12 +1443,6 @@ fn seal_adds_nothing_when_the_new_signature_is_not_good() {
     // A key file that is not there: `ssh-keygen` does not sign.
     let result = seal_with_key(&project, &anchor, &anchor.with_file_name("absent"));
     nothing("no key file", result, "did not sign");
-    // No `ssh-keygen`: the PATH is a folder with no program.
-    let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
-    command.args(["seal", "--anchor", anchor.to_str().unwrap(), "--key"]);
-    command.arg(owner_key(&anchor)).current_dir(&project);
-    command.env("PATH", &anchor);
-    nothing("no ssh-keygen", finish(command), "cannot find `ssh-keygen`");
     // An anchor with no key.
     let key = fs::read(anchor.join("key.pub")).unwrap();
     fs::remove_file(anchor.join("key.pub")).unwrap();
@@ -1457,8 +1451,9 @@ fn seal_adds_nothing_when_the_new_signature_is_not_good() {
     assert_eq!(seal(&project, &anchor).0, 0);
 }
 
-/// `seal` runs the `ssh-keygen` that the PATH gives. A false one cannot make a seal, and its
-/// output is not the output of zerotrust.
+/// zerotrust runs only the `ssh-keygen` of the system (SPEC.md, decision 9). It does not run
+/// one that the PATH gives. Thus a false `ssh-keygen` in the PATH cannot make a seal, and its
+/// output is not the output of zerotrust. A PATH with no `ssh-keygen` has no effect also.
 #[cfg(unix)]
 #[test]
 fn a_false_ssh_keygen_cannot_make_a_seal_or_a_verdict_line() {
@@ -1466,32 +1461,43 @@ fn a_false_ssh_keygen_cannot_make_a_seal_or_a_verdict_line() {
     let (project, anchor) = iris_project("seal_false_program");
     let tools = anchor.with_file_name("tools");
     fs::create_dir(&tools).unwrap();
-    // It prints a line that looks like a verdict, and it writes a file that is not a signature.
-    let script = "#!/bin/sh\necho 'PASS seal 1 SHA256:false'\nfor last; do :; done\n\
-        echo 'not a signature' > \"$last.sig\"\n";
+    // If this program runs, it makes the file `ran` next to it, and it prints a line that
+    // looks like a verdict.
+    let script = "#!/bin/sh\n: > \"$(dirname \"$0\")/ran\"\necho 'PASS seal 1 SHA256:false'\n";
     fs::write(tools.join("ssh-keygen"), script).unwrap();
     fs::set_permissions(tools.join("ssh-keygen"), fs::Permissions::from_mode(0o755)).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
-    command.args(["seal", "--anchor", anchor.to_str().unwrap(), "--key"]);
-    command.arg(owner_key(&anchor)).current_dir(&project);
-    command.env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
-    let (status, output) = finish(command);
-    assert_eq!(status, 2, "{output}");
-    assert!(
-        output.starts_with("ERROR ") && output.contains("zerotrust added no seal"),
-        "{output}"
-    );
-    assert!(!output.contains("PASS"), "{output}");
-    assert!(!anchor.join("seals").exists() && !anchor.join("new").exists());
+    let fingerprint = real_fingerprint(&owner_key(&anchor).with_extension("pub"));
+    let seal_with_path = |path: String| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
+        command.args(["seal", "--anchor", anchor.to_str().unwrap(), "--key"]);
+        command.arg(owner_key(&anchor)).current_dir(&project);
+        command.env("PATH", path);
+        finish(command)
+    };
+    let line = |number: u64| {
+        format!("seal {number} is in the anchor. Protected files: 1. Key: {fingerprint}\n")
+    };
+    // The false program is the first `ssh-keygen` of the PATH. zerotrust does not run it: the
+    // seal is from the real program, and the only line is the line of zerotrust.
+    let path = format!("{}:/usr/bin:/bin", tools.display());
+    assert_eq!(seal_with_path(path), (0, line(1)));
+    assert!(!tools.join("ran").exists());
+    let pass = |number: u64| (0, format!("PASS seal {number} {fingerprint}\n"));
+    assert_eq!(verify(&project, &anchor), pass(1));
+    // The PATH is a folder with no program. `seal` works as before.
+    let (status, output) = seal_with_path(anchor.to_str().unwrap().to_string());
+    assert_eq!(status, 0, "{output}");
+    assert!(output.ends_with(&line(2)), "{output}");
+    assert_eq!(verify(&project, &anchor), pass(2));
 }
 
 /// The key of the owner has a passphrase (SPEC.md, decision 3). `ssh-keygen` asks for it, and
-/// zerotrust does not get it. In this test a program gives the passphrase to `ssh-keygen`.
+/// zerotrust does not get it. In this test the passphrase comes at a false terminal.
 #[cfg(unix)]
 #[test]
 fn seal_signs_with_a_key_that_has_a_passphrase() {
     let (project, anchor) = iris_project("seal_passphrase");
-    // The passphrase is new at each run. A program gives it to `ssh-keygen` from a variable.
+    // The passphrase is new at each run.
     let passphrase = new_passphrase();
     let (key, _) = locked_key(&anchor.with_file_name("."), &passphrase);
     fs::remove_file(anchor.join("key.pub")).unwrap();
@@ -1514,8 +1520,9 @@ fn seal_signs_with_a_key_that_has_a_passphrase() {
     );
 }
 
-/// An agent can write the project. Thus `seal` does not run an `ssh-keygen` that is in the
-/// project: that program would get the key file and the passphrase of the owner.
+/// An agent can write the project. zerotrust runs only the `ssh-keygen` of the system: it does
+/// not run an `ssh-keygen` that is in the project, also when the PATH names it first. That
+/// program would get the key file and the passphrase of the owner.
 #[cfg(unix)]
 #[test]
 fn seal_does_not_run_an_ssh_keygen_that_is_in_the_project() {
@@ -1536,22 +1543,21 @@ fn seal_does_not_run_an_ssh_keygen_that_is_in_the_project() {
         "tools".to_string(),
         outside.to_str().unwrap().to_string(),
     ];
-    for first in paths {
+    let fingerprint = real_fingerprint(&owner_key(&anchor).with_extension("pub"));
+    for (number, first) in (1..).zip(paths) {
         let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
         command.args(["seal", "--anchor", anchor.to_str().unwrap(), "--key"]);
         command.arg(owner_key(&anchor)).current_dir(&project);
         command.env("PATH", format!("{first}:/usr/bin:/bin"));
         let (status, output) = finish(command);
-        assert_eq!(status, 2, "{first}: {output}");
-        assert!(
-            output.starts_with("ERROR ") && output.contains("is in the project"),
-            "{first}: {output}"
-        );
+        // The program in the project did not run. The real program made the seal.
+        assert_eq!(status, 0, "{first}: {output}");
         assert!(!tools.join("ran").exists(), "{first}");
-        assert!(
-            !anchor.join("seals").exists() && !anchor.join("new").exists(),
-            "{first}"
-        );
+        let line =
+            format!("seal {number} is in the anchor. Protected files: 1. Key: {fingerprint}\n");
+        assert!(output.ends_with(&line), "{first}: {output}");
+        let pass = (0, format!("PASS seal {number} {fingerprint}\n"));
+        assert_eq!(verify(&project, &anchor), pass, "{first}");
     }
 }
 
@@ -1886,40 +1892,28 @@ fn seal_shows_each_difference_from_the_newest_seal_before_the_line_of_the_new_se
     assert_eq!(seal(&project, &anchor), (0, format!("{block}{last}")));
 }
 
-/// The block comes before `ssh-keygen` starts. Here the output of `seal` goes to a file. At
-/// its start, the false `ssh-keygen` compares that file with the complete block, and it makes
-/// a mark only if they are the same. It does not sign: the last line is the ERROR line, and
-/// the anchor has no new seal.
+/// The block comes before `ssh-keygen` asks. Here the test reads the output of `seal` while
+/// `ssh-keygen` waits for the passphrase: the block is complete. Then the test presses Enter
+/// with no passphrase, as the last line of the block says. `ssh-keygen` does not sign: the
+/// last line is the ERROR line, and the anchor has no new seal.
 #[cfg(unix)]
 #[test]
 fn seal_shows_the_differences_before_ssh_keygen_runs() {
-    use std::os::unix::fs::PermissionsExt;
     let (project, anchor, block) = project_with_three_differences("seal_block_no_signature");
-    let tools = anchor.with_file_name("tools");
-    let at = |name: &str| anchor.with_file_name(name);
-    fs::create_dir(&tools).unwrap();
-    fs::write(at("block"), &block).unwrap();
-    // The paths come through variables, not through the text of the program.
-    let script = "#!/bin/sh\ncmp -s \"$ZT_OUTPUT\" \"$ZT_BLOCK\" && : > \"$ZT_SEEN\"\nexit 1\n";
-    fs::write(tools.join("ssh-keygen"), script).unwrap();
-    fs::set_permissions(tools.join("ssh-keygen"), fs::Permissions::from_mode(0o755)).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
-    command.args(["seal", "--anchor", anchor.to_str().unwrap(), "--key"]);
-    command.arg(owner_key(&anchor)).current_dir(&project);
-    command.env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
-    command.env("ZT_OUTPUT", at("output"));
-    command
-        .env("ZT_BLOCK", at("block"))
-        .env("ZT_SEEN", at("seen"));
-    // The false `ssh-keygen` ends immediately. Thus this run needs no limit of time.
-    let output = fs::File::create(at("output")).unwrap();
-    let status = command.stdin(Stdio::null()).stdout(output).status();
-    let status = status.unwrap().code().unwrap();
-    let output = fs::read_to_string(at("output")).unwrap();
+    lock_owner_key(&anchor);
+    let key = owner_key(&anchor);
+    let flags = ["seal", "--anchor", anchor.to_str().unwrap(), "--key"];
+    let flags = [&flags[..], &[key.to_str().unwrap()]].concat();
+    // `run_at_terminal_with` puts the output of zerotrust into the file `out`.
+    let shown = std::cell::RefCell::new(String::new());
+    let at_question =
+        || *shown.borrow_mut() = fs::read_to_string(project.with_file_name("out")).unwrap();
+    let (status, output) = run_at_terminal_with(&project, &flags, "", &[], &at_question);
     assert_eq!(status, 2, "{output}");
-    assert!(
-        at("seen").is_file(),
-        "the block was not complete when `ssh-keygen` started: {output}"
+    assert_eq!(
+        shown.into_inner(),
+        block,
+        "the block was not complete when `ssh-keygen` asked: {output}"
     );
     let error = output.strip_prefix(block.as_str()).expect(&output);
     assert!(
@@ -2027,27 +2021,30 @@ fn seal_with_no_difference_shows_a_warning_and_adds_the_seal() {
 }
 
 /// `seal` makes the manifest one time: it compares these bytes, shows the block from them,
-/// and signs them. Here the data changes while `ssh-keygen` runs. The seal has the hashes that
-/// the block showed, and not the later change. Thus `verify` finds the later change.
+/// and signs them. Here the data changes while `ssh-keygen` waits for the passphrase. The seal
+/// has the hashes that the block showed, and not the later change. Thus `verify` finds the
+/// later change.
 #[cfg(unix)]
 #[test]
 fn seal_signs_the_manifest_that_it_compared_and_not_a_later_change() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::io::Write;
     let (project, anchor) = sealed_iris_project("seal_one_manifest");
     fs::copy("tests/data/bezdekIris.data", project.join("data/iris.data")).unwrap();
-    // This program changes a file and adds a file, and then it runs the real `ssh-keygen`.
-    // `seal` runs it in the project folder, after the block.
-    let tools = anchor.with_file_name("tools");
-    fs::create_dir(&tools).unwrap();
-    let script = "#!/bin/sh\necho late >> data/iris.data\necho late > data/late.csv\n\
-        PATH=/usr/bin:/bin exec ssh-keygen \"$@\"\n";
-    fs::write(tools.join("ssh-keygen"), script).unwrap();
-    fs::set_permissions(tools.join("ssh-keygen"), fs::Permissions::from_mode(0o755)).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
-    command.args(["seal", "--anchor", anchor.to_str().unwrap(), "--key"]);
-    command.arg(owner_key(&anchor)).current_dir(&project);
-    command.env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
-    let fingerprint = real_fingerprint(&owner_key(&anchor).with_extension("pub"));
+    let passphrase = lock_owner_key(&anchor);
+    let key = owner_key(&anchor);
+    // At the question, the test changes a file and adds a file.
+    let at_question = || {
+        let mut file = fs::File::options();
+        let mut file = file
+            .append(true)
+            .open(project.join("data/iris.data"))
+            .unwrap();
+        file.write_all(b"late\n").unwrap();
+        fs::write(project.join("data/late.csv"), "late\n").unwrap();
+    };
+    let flags = ["seal", "--anchor", anchor.to_str().unwrap(), "--key"];
+    let flags = [&flags[..], &[key.to_str().unwrap()]].concat();
+    let fingerprint = real_fingerprint(&key.with_extension("pub"));
     let expected = format!(
         "From seal 1 to the new seal 2: 1 difference\n\
         ~ data/iris.data: block 1\n\
@@ -2055,8 +2052,9 @@ fn seal_signs_the_manifest_that_it_compared_and_not_a_later_change() {
         seal 2 is in the anchor. Protected files: 1. Key: {fingerprint}\n",
         approve_line(2)
     );
-    assert_eq!(finish(command), (0, expected));
-    // The program did run: the later change is on the disk.
+    let result = run_at_terminal_with(&project, &flags, &passphrase, &[], &at_question);
+    assert_eq!(result, (0, expected));
+    // The change was made: it is on the disk.
     assert!(project.join("data/late.csv").is_file());
     // The manifest of the seal is the manifest of the second Iris copy, with the hash from
     // `shasum`. It has no part of the later change.
@@ -2076,46 +2074,54 @@ fn seal_signs_the_manifest_that_it_compared_and_not_a_later_change() {
 /// The text that the owner signs goes to the standard input of `ssh-keygen`, and the signature
 /// comes from its standard output. While `ssh-keygen` runs, no file in the anchor has the text
 /// or the signature. Thus the owner signs the bytes that zerotrust made, and not a file that
-/// a different program can write.
+/// a different program can write. The test looks while `ssh-keygen` waits for the passphrase.
 #[cfg(unix)]
 #[test]
 fn seal_gives_the_text_to_ssh_keygen_on_its_input_and_not_in_a_file() {
-    use std::os::unix::fs::PermissionsExt;
     let (project, anchor) = iris_project("seal_text_on_input");
-    let (tools, record) = (
-        anchor.with_file_name("tools"),
-        anchor.with_file_name("record"),
-    );
-    fs::create_dir(&tools).unwrap();
-    fs::create_dir(&record).unwrap();
-    // This program writes down its arguments, the files of the work folder, and its input.
-    // Then it runs the real `ssh-keygen` with the same arguments and the same input. The
-    // paths come through variables, not through the text of the program.
-    let script = "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ZT_RECORD/arguments\"\n\
-        ls \"$ZT_NEW\" > \"$ZT_RECORD/files\"\ncat > \"$ZT_RECORD/input\"\n\
-        PATH=/usr/bin:/bin exec ssh-keygen \"$@\" < \"$ZT_RECORD/input\"\n";
-    fs::write(tools.join("ssh-keygen"), script).unwrap();
-    fs::set_permissions(tools.join("ssh-keygen"), fs::Permissions::from_mode(0o755)).unwrap();
+    let passphrase = lock_owner_key(&anchor);
     let key = owner_key(&anchor);
-    let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
-    command.args(["seal", "--anchor", anchor.to_str().unwrap(), "--key"]);
-    command.arg(&key).current_dir(&project);
-    command.env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
-    command
-        .env("ZT_RECORD", &record)
-        .env("ZT_NEW", anchor.join("new"));
+    let seen = std::cell::RefCell::new((Vec::new(), Vec::new()));
+    let at_question = || {
+        let names = fs::read_dir(anchor.join("new")).unwrap();
+        let mut names: Vec<String> = names
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        *seen.borrow_mut() = (names, ssh_keygen_rows(&key));
+    };
+    let flags = ["seal", "--anchor", anchor.to_str().unwrap(), "--key"];
+    let flags = [&flags[..], &[key.to_str().unwrap()]].concat();
     let fingerprint = real_fingerprint(&key.with_extension("pub"));
     let line = format!("seal 1 is in the anchor. Protected files: 1. Key: {fingerprint}\n");
-    assert_eq!(finish(command), (0, line));
-    let read = |name: &str| fs::read_to_string(record.join(name)).unwrap();
-    // No argument is a file to sign: the key file is the last argument.
-    let arguments = format!("-q\n-Y\nsign\n-n\n{NAMESPACE}\n-f\n{}\n", key.display());
-    assert_eq!(read("arguments"), arguments);
+    let result = run_at_terminal_with(&project, &flags, &passphrase, &[], &at_question);
+    assert_eq!(result, (0, line));
+    let (names, rows) = seen.into_inner();
     // The work folder has no file with the text and no file with a signature.
-    assert_eq!(read("files"), "manifest\npolicy\n");
-    // The input is the text of the seal. The test makes that text again by hand.
-    let text = fs::read_to_string(text_by_hand(&anchor, 1)).unwrap();
-    assert_eq!(read("input"), text);
+    assert_eq!(names, ["manifest", "policy"]);
+    // One `ssh-keygen` ran: the one of the system. No argument is a file to sign: the key
+    // file is the last argument.
+    let arguments = format!(
+        "/usr/bin/ssh-keygen -q -Y sign -n {NAMESPACE} -f {}",
+        key.display()
+    );
+    let rows: Vec<String> = rows.into_iter().map(|(_, arguments)| arguments).collect();
+    assert_eq!(rows, [arguments]);
+    // The test cannot read the input of the real `ssh-keygen`. But the real `ssh-keygen`
+    // accepts the seal for the text that the test makes again by hand. Thus that text was
+    // the input.
+    let allowed = anchor.with_file_name("allowed");
+    let public = fs::read_to_string(anchor.join("key.pub")).unwrap();
+    fs::write(&allowed, format!("owner {public}")).unwrap();
+    let mut command = Command::new("ssh-keygen");
+    command.args(["-Y", "verify", "-I", "owner", "-n", NAMESPACE, "-f"]);
+    command
+        .arg(&allowed)
+        .arg("-s")
+        .arg(anchor.join("seals/1/seal"));
+    command.stdin(fs::File::open(text_by_hand(&anchor, 1)).unwrap());
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
     assert_eq!(
         verify(&project, &anchor),
         (0, format!("PASS seal 1 {fingerprint}\n"))
@@ -2136,14 +2142,14 @@ impl Drop for Agent {
 
 /// `seal` does not let an `ssh-agent` sign. With the key in an `ssh-agent`, `ssh-keygen` signs
 /// and asks for no passphrase: the owner gets no moment to approve the block. Thus `seal` runs
-/// `ssh-keygen` with no `SSH_AUTH_SOCK`, and `ssh-keygen` must open the key file.
+/// `ssh-keygen` with an empty environment, and `ssh-keygen` must open the key file.
 #[cfg(unix)]
 #[test]
 fn seal_does_not_use_an_ssh_agent() {
     let (project, anchor) = iris_project("seal_agent");
     let root = anchor.with_file_name(".");
     // The key of the owner has a passphrase, and it is the key of the anchor. The passphrase
-    // is new at each run, and a program gives it to `ssh-keygen` from a variable.
+    // is new at each run. A program gives it to `ssh-add` from a variable.
     let passphrase = new_passphrase();
     let (key, ask) = locked_key(&root, &passphrase);
     fs::remove_file(anchor.join("key.pub")).unwrap();
@@ -2167,16 +2173,12 @@ fn seal_does_not_use_an_ssh_agent() {
         .output()
         .unwrap();
     assert!(added.status.success(), "{added:?}");
+    // zerotrust gets the variable of the `ssh-agent`. The passphrase comes at the terminal.
     let seal_with = |given: &str| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
-        command.args(["seal", "--anchor", anchor.to_str().unwrap(), "--key"]);
-        command.arg(&key).current_dir(&project);
-        command.env("SSH_AUTH_SOCK", &socket);
-        command
-            .env("SSH_ASKPASS", &ask)
-            .env("SSH_ASKPASS_REQUIRE", "force")
-            .env("ZT_PASSPHRASE", given);
-        finish(command)
+        let flags = ["seal", "--anchor", anchor.to_str().unwrap(), "--key"];
+        let flags = [&flags[..], &[key.to_str().unwrap()]].concat();
+        let variables = [("SSH_AUTH_SOCK", socket.as_path())];
+        run_at_terminal_with(&project, &flags, given, &variables, &|| ())
     };
     // The `ssh-agent` has the key, but `seal` still needs the passphrase of the key file.
     let (status, output) = seal_with("not the passphrase");
@@ -2378,17 +2380,48 @@ fn locked_key(folder: &Path, passphrase: &str) -> (PathBuf, PathBuf) {
     (key, ask)
 }
 
-/// Runs zerotrust in the project of `locked_project`. A program gives `ssh-keygen` the
-/// passphrase from a variable: no file has a passphrase.
+/// Runs zerotrust in the project of `locked_project`, and gives `ssh-keygen` the passphrase at
+/// a false terminal. zerotrust gives `ssh-keygen` an empty environment: a program cannot give
+/// the passphrase. No file has a passphrase.
 #[cfg(unix)]
 fn run_with_passphrase(project: &Path, args: &[&str], passphrase: &str) -> (i32, String) {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
-    command.args(args).current_dir(project);
-    command
-        .env("SSH_ASKPASS", project.with_file_name("ask"))
-        .env("SSH_ASKPASS_REQUIRE", "force")
-        .env("ZT_PASSPHRASE", passphrase);
-    finish(command)
+    run_at_terminal(project, args, passphrase)
+}
+
+/// Gives the key of the owner a passphrase, and gives that passphrase. Then `ssh-keygen` asks
+/// at each signature, and a test can do its work while `ssh-keygen` waits.
+#[cfg(unix)]
+fn lock_owner_key(anchor: &Path) -> String {
+    let passphrase = new_passphrase();
+    let changed = Command::new("ssh-keygen")
+        .args(["-q", "-p", "-P", "", "-N", &passphrase, "-f"])
+        .arg(owner_key(anchor))
+        .stdin(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(changed.success());
+    passphrase
+}
+
+/// Gives the process number and the command line of each `ssh-keygen` that runs with this key
+/// file as its last argument, from the program `ps`. A test uses it while `ssh-keygen` waits
+/// for the passphrase. The first word of the command line is the program that runs.
+#[cfg(unix)]
+fn ssh_keygen_rows(key: &Path) -> Vec<(String, String)> {
+    let rows = Command::new("ps")
+        .args(["-A", "-o", "pid=", "-o", "args="])
+        .output()
+        .unwrap();
+    let rows = String::from_utf8_lossy(&rows.stdout).to_string();
+    let end = format!(" {}", key.display());
+    let is_ssh_keygen = |arguments: &str| {
+        let program = arguments.split(' ').next().unwrap_or_default();
+        program.ends_with("ssh-keygen") && arguments.ends_with(&end)
+    };
+    let rows = rows.lines().filter_map(|row| row.trim().split_once(' '));
+    rows.map(|(number, arguments)| (number.to_string(), arguments.trim().to_string()))
+        .filter(|(_, arguments)| is_ssh_keygen(arguments))
+        .collect()
 }
 
 /// Makes the Iris project with a key of the owner that has a passphrase, and one seal. Gives
@@ -2523,72 +2556,78 @@ fn verify_with_a_key_file_that_gives_no_public_key_gives_error() {
     );
 }
 
-/// `verify --key` runs `ssh-keygen` as `seal` does: not one that is in the project. The
-/// output of `ssh-keygen` is not the output of zerotrust.
+/// `verify --key` runs `ssh-keygen` as `seal` does: only the one of the system. A false
+/// `ssh-keygen` in the PATH is not run, and its output is not the output of zerotrust.
 #[cfg(unix)]
 #[test]
 fn verify_with_the_key_file_does_not_trust_the_output_of_ssh_keygen() {
     use std::os::unix::fs::PermissionsExt;
     let (project, anchor) = sealed_iris_project("key_false_program");
     let key = owner_key(&anchor);
+    let fingerprint = real_fingerprint(&key.with_extension("pub"));
     let flags = ["verify", "--anchor", anchor.to_str().unwrap(), "--key"];
     let flags = [&flags[..], &[key.to_str().unwrap()]].concat();
     let verify_with = |tools: &Path| {
         fs::create_dir(tools).unwrap();
-        let script = "#!/bin/sh\necho 'PASS seal 1 SHA256:false'\n";
+        // If this program runs, it makes the file `ran` next to it, and it prints a line that
+        // looks like a verdict.
+        let script = "#!/bin/sh\n: > \"$(dirname \"$0\")/ran\"\necho 'PASS seal 1 SHA256:false'\n";
         fs::write(tools.join("ssh-keygen"), script).unwrap();
         fs::set_permissions(tools.join("ssh-keygen"), fs::Permissions::from_mode(0o755)).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
         command.args(&flags).current_dir(&project);
         command.env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
-        finish(command)
+        let result = finish(command);
+        assert!(!tools.join("ran").exists(), "{tools:?}");
+        result
     };
-    // A program outside the project prints a line that looks like a verdict.
-    let (status, output) = verify_with(&anchor.with_file_name("tools"));
-    assert_eq!(status, 2, "{output}");
-    assert!(
-        output.starts_with("ERROR ") && output.contains("did not give the public key"),
-        "{output}"
-    );
-    assert!(!output.contains("PASS"), "{output}");
-    // A program in the project is not run.
-    let (status, output) = verify_with(&project.join("bin"));
-    assert_eq!(status, 2, "{output}");
-    assert!(
-        output.starts_with("ERROR ") && output.contains("is in the project"),
-        "{output}"
-    );
+    // The only line is the verdict of zerotrust, with the fingerprint of the real key.
+    let pass = (0, format!("PASS seal 1 {fingerprint}\n"));
+    // A program outside the project, and a program in the project.
+    assert_eq!(verify_with(&anchor.with_file_name("tools")), pass);
+    assert_eq!(verify_with(&project.join("bin")), pass);
 }
 
-/// zerotrust runs `ssh-keygen` with no `SSH_AUTH_SOCK`, for `seal` and for `verify --key`.
-/// Here a program writes down if it has that variable, and then it runs the real `ssh-keygen`.
+/// zerotrust runs `ssh-keygen` with an empty environment, for `seal` and for `verify --key`
+/// (SPEC.md, decision 9). Here zerotrust gets the variable of an `ssh-agent` and the variables
+/// of a program that gives the passphrase. `ssh-keygen` does not run that program: it asks at
+/// the terminal. On Linux, the test also reads the environment of `ssh-keygen` while it
+/// waits, and that environment is empty. macOS does not show the environment of that program.
 #[cfg(unix)]
 #[test]
 fn zerotrust_runs_ssh_keygen_with_no_ssh_agent_variable() {
     use std::os::unix::fs::PermissionsExt;
-    let (project, anchor) = iris_project("ssh_agent_variable");
-    let (tools, record) = (
-        anchor.with_file_name("tools"),
-        anchor.with_file_name("record"),
-    );
-    fs::create_dir(&tools).unwrap();
-    let script = "#!/bin/sh\necho \"${SSH_AUTH_SOCK-absent}\" > \"$ZT_RECORD\"\n\
-        PATH=/usr/bin:/bin exec ssh-keygen \"$@\"\n";
-    fs::write(tools.join("ssh-keygen"), script).unwrap();
-    fs::set_permissions(tools.join("ssh-keygen"), fs::Permissions::from_mode(0o755)).unwrap();
-    let (anchor_text, key) = (anchor.to_str().unwrap(), owner_key(&anchor));
+    let (project, anchor, key, passphrase) = locked_project("ssh_agent_variable");
+    let root = anchor.with_file_name(".");
+    // If this program runs, it makes the file `asked` next to it.
+    let ask = root.join("false-ask");
+    fs::write(&ask, "#!/bin/sh\n: > \"$(dirname \"$0\")/asked\"\n").unwrap();
+    fs::set_permissions(&ask, fs::Permissions::from_mode(0o700)).unwrap();
+    let no_agent = root.join("no-agent");
+    let variables = [
+        ("SSH_AUTH_SOCK", no_agent.as_path()),
+        ("SSH_ASKPASS", ask.as_path()),
+        ("SSH_ASKPASS_REQUIRE", Path::new("force")),
+    ];
+    let (anchor_text, key_text) = (anchor.to_str().unwrap(), key.to_str().unwrap());
     for name in ["seal", "verify"] {
-        let _ = fs::remove_file(&record);
-        let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
-        command.args([name, "--anchor", anchor_text, "--key"]);
-        command.arg(&key).current_dir(&project);
-        command.env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
-        // The test has the variable. The program that zerotrust runs must not have it.
-        command.env("SSH_AUTH_SOCK", anchor.with_file_name("no-agent"));
-        command.env("ZT_RECORD", &record);
-        let (status, output) = finish(command);
+        let environment = std::cell::RefCell::new(None);
+        let at_question = || {
+            if cfg!(target_os = "linux") {
+                let rows = ssh_keygen_rows(&key);
+                let file = format!("/proc/{}/environ", rows[0].0);
+                *environment.borrow_mut() = Some(fs::read(file).unwrap());
+            }
+        };
+        let flags = [name, "--anchor", anchor_text, "--key", key_text];
+        let (status, output) =
+            run_at_terminal_with(&project, &flags, &passphrase, &variables, &at_question);
+        // The question came at the terminal, and the answer of the test was the passphrase.
         assert_eq!(status, 0, "{name}: {output}");
-        assert_eq!(fs::read_to_string(&record).unwrap(), "absent\n", "{name}");
+        assert!(!root.join("asked").exists(), "{name}");
+        if cfg!(target_os = "linux") {
+            assert_eq!(environment.into_inner(), Some(Vec::new()), "{name}");
+        }
     }
 }
 
@@ -2624,93 +2663,72 @@ fn verify_with_the_key_file_reads_a_key_that_has_a_comment_that_is_not_utf8_text
     assert_eq!(run(&project, &flags), pass);
 }
 
-/// `verify --key` needs a good status of `ssh-keygen`. Here a false `ssh-keygen` gives the
-/// public key of the anchor and ends with a bad status. That is an ERROR, not a verdict.
-#[cfg(unix)]
-#[test]
-fn verify_with_the_key_file_needs_a_good_status_of_ssh_keygen() {
-    use std::os::unix::fs::PermissionsExt;
-    let (project, anchor) = sealed_iris_project("key_bad_status");
-    let tools = anchor.with_file_name("tools");
-    fs::create_dir(&tools).unwrap();
-    let key = owner_key(&anchor);
-    let verify_with_status = |status: &str| {
-        let script = "#!/bin/sh\ncat \"$ZT_PUBLIC\"\nexit \"$ZT_STATUS\"\n";
-        fs::write(tools.join("ssh-keygen"), script).unwrap();
-        fs::set_permissions(tools.join("ssh-keygen"), fs::Permissions::from_mode(0o755)).unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
-        command.args(["verify", "--anchor", anchor.to_str().unwrap(), "--key"]);
-        command.arg(&key).current_dir(&project);
-        command.env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
-        command
-            .env("ZT_PUBLIC", key.with_extension("pub"))
-            .env("ZT_STATUS", status);
-        finish(command)
-    };
-    let (status, output) = verify_with_status("1");
-    assert_eq!(status, 2, "{output}");
-    assert!(
-        output.starts_with("ERROR ") && output.contains("did not give the public key"),
-        "{output}"
-    );
-    assert!(!output.contains("PASS"), "{output}");
-    // The same program with a good status gives the verdict: status 0 and the PASS line.
-    // Thus only the status made the difference above.
-    let fingerprint = real_fingerprint(&key.with_extension("pub"));
-    let pass = (0, format!("PASS seal 1 {fingerprint}\n"));
-    assert_eq!(verify_with_status("0"), pass);
-}
-
-/// `seal` examines the work folder on the disk before the new seal gets its number. Here a
-/// program changes that folder while `ssh-keygen` runs: the time of the passphrase. `seal`
-/// adds no seal, and the anchor is as before. `seal` also writes through no link, and it
-/// changes no file that the program put there.
+/// `seal` examines the work folder on the disk before the new seal gets its number. Here the
+/// test changes that folder while `ssh-keygen` waits for the passphrase. `seal` adds no seal,
+/// and the anchor is as before. `seal` also writes through no link, and it changes no file
+/// that a different program put there.
 #[cfg(unix)]
 #[test]
 fn seal_adds_no_seal_if_the_work_folder_changed_while_ssh_keygen_ran() {
-    use std::os::unix::fs::PermissionsExt;
-    // Each case: a name, the change, and the path that the ERROR line must name.
-    let cases = [
+    use std::io::Write;
+    use std::os::unix::fs::symlink;
+    fn more(file: &Path) {
+        let mut options = fs::File::options();
+        let mut file = options.append(true).open(file).unwrap();
+        file.write_all(b"late\n").unwrap();
+    }
+    /// One case: a name, the change of the work folder, and the path that the ERROR line
+    /// must name.
+    type Case = (&'static str, fn(&Path), &'static str);
+    let cases: [Case; 6] = [
         (
             "manifest",
-            "echo late >> \"$ZT_NEW/manifest\"",
+            |new| more(&new.join("manifest")),
             "new/manifest",
         ),
-        ("policy", "echo late >> \"$ZT_NEW/policy\"", "new/policy"),
-        ("absent", "rm \"$ZT_NEW/policy\"", "new/policy"),
+        ("policy", |new| more(&new.join("policy")), "new/policy"),
+        (
+            "absent",
+            |new| fs::remove_file(new.join("policy")).unwrap(),
+            "new/policy",
+        ),
         // The work folder becomes a link to a folder that has the same files.
         (
             "link",
-            "mv \"$ZT_NEW\" \"$ZT_NEW.real\" && ln -s \"$ZT_NEW.real\" \"$ZT_NEW\"",
+            |new| {
+                fs::rename(new, new.with_extension("real")).unwrap();
+                symlink(new.with_extension("real"), new).unwrap();
+            },
             "new",
         ),
         // One file becomes a link to a file that has the same bytes.
         (
             "file_link",
-            "mv \"$ZT_NEW/manifest\" \"$ZT_NEW.copy\" && ln -s \"$ZT_NEW.copy\" \"$ZT_NEW/manifest\"",
+            |new| {
+                fs::rename(new.join("manifest"), new.with_extension("copy")).unwrap();
+                symlink(new.with_extension("copy"), new.join("manifest")).unwrap();
+            },
             "new/manifest",
         ),
         // The name `seal` is a link to a different file, before zerotrust writes that name.
         (
             "seal_link",
-            "echo victim > \"$ZT_NEW.victim\" && ln -s \"$ZT_NEW.victim\" \"$ZT_NEW/seal\"",
+            |new| {
+                fs::write(new.with_extension("victim"), "victim\n").unwrap();
+                symlink(new.with_extension("victim"), new.join("seal")).unwrap();
+            },
             "new/seal",
         ),
     ];
     for (case, change, named) in cases {
         let (project, anchor) = sealed_iris_project(&format!("seal_work_folder_{case}"));
-        // This program makes the change, and then it runs the real `ssh-keygen`.
-        let tools = anchor.with_file_name("tools");
-        fs::create_dir(&tools).unwrap();
-        let script = format!("#!/bin/sh\n{change}\nPATH=/usr/bin:/bin exec ssh-keygen \"$@\"\n");
-        fs::write(tools.join("ssh-keygen"), script).unwrap();
-        fs::set_permissions(tools.join("ssh-keygen"), fs::Permissions::from_mode(0o755)).unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_zerotrust"));
-        command.args(["seal", "--anchor", anchor.to_str().unwrap(), "--key"]);
-        command.arg(owner_key(&anchor)).current_dir(&project);
-        command.env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
-        command.env("ZT_NEW", anchor.join("new"));
-        let (status, output) = finish(command);
+        let passphrase = lock_owner_key(&anchor);
+        let key = owner_key(&anchor);
+        let flags = ["seal", "--anchor", anchor.to_str().unwrap(), "--key"];
+        let flags = [&flags[..], &[key.to_str().unwrap()]].concat();
+        let at_question = || change(&anchor.join("new"));
+        let (status, output) =
+            run_at_terminal_with(&project, &flags, &passphrase, &[], &at_question);
         assert_eq!(status, 2, "{case}: {output}");
         // The block comes first, and then one ERROR line. The line names the path, and it
         // does not say that it knows the cause.
@@ -2743,10 +2761,14 @@ fn seal_adds_no_seal_if_the_work_folder_changed_while_ssh_keygen_ran() {
             assert_eq!(victim, "victim\n");
         }
         // The verdict is the verdict of seal 1. The next `seal` adds seal 2.
-        let fingerprint = real_fingerprint(&owner_key(&anchor).with_extension("pub"));
+        let fingerprint = real_fingerprint(&key.with_extension("pub"));
         let pass = |number: u64| (0, format!("PASS seal {number} {fingerprint}\n"));
         assert_eq!(verify(&project, &anchor), pass(1), "{case}");
-        assert_eq!(seal(&project, &anchor).0, 0, "{case}");
+        assert_eq!(
+            run_at_terminal(&project, &flags, &passphrase).0,
+            0,
+            "{case}"
+        );
         assert_eq!(verify(&project, &anchor), pass(2), "{case}");
     }
 }
@@ -2932,11 +2954,27 @@ fn an_output_line_shows_each_format_character_and_line_separator_as_its_code() {
 
 /// Runs zerotrust at a false terminal, as the owner does at a keyboard. The program `script`
 /// gives the terminal. The test waits for the question of `ssh-keygen` and then types the
-/// answer: `ssh-keygen` discards each character that comes before its question. No variable
-/// names a program that gives the passphrase. Thus the terminal is the only way to give it.
+/// answer: `ssh-keygen` discards each character that comes before its question. zerotrust
+/// gives `ssh-keygen` an empty environment. Thus the terminal is the only way to give the
+/// passphrase.
 /// Gives the exit status and the standard output of zerotrust.
 #[cfg(unix)]
 fn run_at_terminal(project: &Path, args: &[&str], answer: &str) -> (i32, String) {
+    run_at_terminal_with(project, args, answer, &[], &|| ())
+}
+
+/// Runs zerotrust at a false terminal, as `run_at_terminal` does. zerotrust also gets these
+/// variables. When the question of `ssh-keygen` comes, the test does `at_question` and then
+/// types the answer: in that time `ssh-keygen` runs and waits. Thus a test needs no false
+/// `ssh-keygen` to do work while the real one runs.
+#[cfg(unix)]
+fn run_at_terminal_with(
+    project: &Path,
+    args: &[&str],
+    answer: &str,
+    variables: &[(&str, &Path)],
+    at_question: &dyn Fn(),
+) -> (i32, String) {
     use std::io::Write;
     use std::sync::{Arc, Mutex};
     let (out, status) = (
@@ -2962,10 +3000,7 @@ fn run_at_terminal(project: &Path, args: &[&str], answer: &str) -> (i32, String)
         true => command.args(["-q", "-e", "-c", &line, "/dev/null"]),
         false => command.args(["-q", "/dev/null", "/bin/sh", "-c", &line]),
     };
-    command
-        .current_dir(project)
-        .env_remove("SSH_ASKPASS")
-        .env_remove("SSH_ASKPASS_REQUIRE");
+    command.current_dir(project).envs(variables.iter().copied());
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -3002,6 +3037,7 @@ fn run_at_terminal(project: &Path, args: &[&str], answer: &str) -> (i32, String)
             panic!("zerotrust did not end at the false terminal");
         }
         if !typed && asked() {
+            at_question();
             keyboard
                 .write_all(format!("{answer}\n").as_bytes())
                 .unwrap();
